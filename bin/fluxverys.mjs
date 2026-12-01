@@ -8,8 +8,8 @@ import os from 'node:os';
 import readline from 'node:readline';
 import crypto from 'node:crypto';
 
-const SURUM = '0.4.0';
-let BAGLAM = 32768;
+const SURUM = '0.5.0';
+let BAGLAM = 32768, CIKTI_SINIRI = 32768;
 const KOK_DIZIN = path.join(os.homedir(), '.fluxverys');
 const AYAR_DOSYA = path.join(KOK_DIZIN, 'ayar.json');
 const KULLANIM_DOSYA = path.join(KOK_DIZIN, 'kullanim.json');
@@ -109,7 +109,7 @@ async function saglik(a = AYAR) {
   const t = Date.now(); const r = await fetch(a.adres + '/health', { headers: basliklar(a), signal: AbortSignal.timeout(15000) });
   if (r.status === 401) throw new Error('Anahtar geçersiz (fluxverys login)');
   if (!r.ok) throw new Error('HTTP ' + r.status);
-  const j = await r.json(); if (j.baglam) BAGLAM = j.baglam;
+  const j = await r.json(); if (j.baglam) BAGLAM = j.baglam; if (j.ciktiSiniri) CIKTI_SINIRI = j.ciktiSiniri;
   return { ...j, ms: Date.now() - t };
 }
 function kullanimOku() { try { return JSON.parse(readFileSync(KULLANIM_DOSYA, 'utf8')); } catch { return { gunler: {} }; } }
@@ -203,6 +203,22 @@ function klasorListe(y) {
   return `${goreli(y) || '.'} klasörü (${l.length} öğe):\n` + l.slice(0, 300).map((o) => (o.isDirectory() ? o.name + '/' : o.name)).join('\n');
 }
 const DEGISEN = new Set();
+// Yazılan dosyayı türüne göre hızlıca denetler; hata varsa araç sonucuna eklenir ki model hemen düzeltsin
+function sozdizimiDenetle(y) {
+  const uz = path.extname(y).toLowerCase();
+  const calistir = (k, a) => { try { execSync(`${k} ${a}`, { cwd: CWD, stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000 }); return null; } catch (e) { return String(e.stderr || e.stdout || e.message).trim().split('\n').slice(0, 8).join('\n'); } };
+  const q = JSON.stringify(y);
+  let h = null;
+  try {
+    if (['.js', '.mjs', '.cjs'].includes(uz)) h = calistir('node --check', q);
+    else if (uz === '.json') { try { JSON.parse(readFileSync(y, 'utf8')); } catch (e) { h = e.message; } }
+    else if (uz === '.py') h = calistir(process.platform === 'win32' ? 'python -m py_compile' : 'python3 -m py_compile', q);
+    else if (uz === '.sh' && process.platform !== 'win32') h = calistir('bash -n', q);
+    else if (uz === '.php') h = calistir('php -l', q);
+    else return '';
+  } catch { return ''; }
+  return h ? `\n⚠ SÖZDİZİMİ HATASI (düzelt):\n${h}` : '\n✓ sözdizimi denetimi geçti';
+}
 let todolar = [];
 let aktifKomut = null;
 
@@ -226,9 +242,11 @@ const ARACLAR = {
     duzenleme: true,
     ozet: (a) => `${a.file_path} (${String(a.content ?? '').split('\n').length} satır)`,
     calis({ file_path, content }) {
-      const y = tamYol(file_path); if (existsSync(y) && statSync(y).isDirectory()) throw new Error('Bu bir klasör.');
+      if (!file_path) throw new Error('file_path eksik. Yazılacak dosyanın yolunu ver (ör. src/app.js).');
+      if (content === undefined) throw new Error('content eksik. Çıktın kesilmiş olabilir; dosyayı daha küçük parçalarla yaz (önce Write ile iskelet, sonra Edit ile bölüm bölüm ekle).');
+      const y = tamYol(file_path); if (existsSync(y) && statSync(y).isDirectory()) throw new Error(`${file_path} bir klasör; içine dosya adı ver (ör. ${file_path}/index.js).`);
       mkdirSync(path.dirname(y), { recursive: true }); const vardi = existsSync(y); writeFileSync(y, content ?? ''); DEGISEN.add(y);
-      return `${vardi ? 'Güncellendi' : 'Oluşturuldu'}: ${goreli(y)} (${String(content ?? '').split('\n').length} satır)`;
+      return `${vardi ? 'Güncellendi' : 'Oluşturuldu'}: ${goreli(y)} (${String(content ?? '').split('\n').length} satır)` + sozdizimiDenetle(y);
     },
   },
   Edit: {
@@ -237,11 +255,12 @@ const ARACLAR = {
     duzenleme: true,
     ozet: (a) => `${a.file_path}\n${kirmizi('- ' + String(a.old_string ?? '').split('\n').slice(0, 8).join('\n- '))}\n${yesil('+ ' + String(a.new_string ?? '').split('\n').slice(0, 8).join('\n+ '))}`,
     calis({ file_path, old_string, new_string, replace_all }) {
+      if (!file_path) throw new Error('file_path eksik.');
       const y = tamYol(file_path); const s = readFileSync(y, 'utf8'); const n = old_string ? s.split(old_string).length - 1 : 0;
       if (!n) throw new Error('old_string dosyada yok. Read ile okuyup birebir kopyala.');
       if (n > 1 && !replace_all) throw new Error(`old_string ${n} kez geçiyor; daha uzun bir parça ver ya da replace_all=true.`);
       writeFileSync(y, replace_all ? s.split(old_string).join(new_string) : s.replace(old_string, () => new_string)); DEGISEN.add(y);
-      return `Düzenlendi: ${goreli(y)} (${replace_all ? n : 1} yer)`;
+      return `Düzenlendi: ${goreli(y)} (${replace_all ? n : 1} yer)` + sozdizimiDenetle(y);
     },
   },
   Glob: {
@@ -340,6 +359,8 @@ function sistem() {
 - Var olan kodu değiştirmeden önce Read ile oku; küçük değişiklikte Edit, yeni dosya ya da baştan yazımda Write kullan.
 - Kodu tahmin etme; Glob/Grep ile bul. Klasör içeriğini görmek için Read'e klasör yolunu ver.
 - Değişiklikten sonra test/derleme/çalıştırma ile doğrula, hata varsa düzelt.
+- Testler bağımsız ve tekrarlanabilir olmalı: geçici veri/dosya kullan, sonunda temizle. Testleri İKİ KEZ üst üste çalıştır; ikincisinde de geçmeli.
+- Kod kalitesi: hataları ele al, girdileri doğrula, sihirli sayı ve kopya kod bırakma, anlamlı adlar kullan.
 - 3+ adımlı işlerde TodoWrite ile liste tut.
 - Bitince ne yaptığını 1-4 satırda söyle. Yapmadığını yaptım deme.
 UYDURMAMA (en önemli kural):
@@ -381,10 +402,10 @@ function bekleyici(metin) {
   return { dur() { clearInterval(t); process.stdout.write('\r\x1b[2K'); }, yaz(x) { m = x; } };
 }
 let kontrol = null;
-async function modelCagir(mesajlar, { araclarla = true, model = SEC.model, sessiz = false, maxTokens = 8192 } = {}) {
+async function modelCagir(mesajlar, { araclarla = true, model = SEC.model, sessiz = false, maxTokens = CIKTI_SINIRI, dusun = false } = {}) {
   // bağlama sığacak kadar çıktı iste (girdi + çıktı ≤ bağlam)
   const tahminiGirdi = Math.round((JSON.stringify(mesajlar).length + (araclarla ? 6000 : 0)) / 3);
-  const govde = { model, messages: mesajlar, stream: true, stream_options: { include_usage: true }, max_tokens: Math.max(512, Math.min(maxTokens, BAGLAM - tahminiGirdi - 256)), temperature: 0.3 };
+  const govde = { model, messages: mesajlar, stream: true, stream_options: { include_usage: true }, max_tokens: Math.max(512, Math.min(maxTokens, BAGLAM - tahminiGirdi - 256)), temperature: dusun ? 0.6 : 0.3, chat_template_kwargs: { enable_thinking: !!dusun } };
   if (araclarla) { govde.tools = aracTanim(); govde.tool_choice = 'auto'; }
   const b = sessiz ? { dur() {}, yaz() {} } : bekleyici('Düşünüyor');
   let r, deneme = 0;
@@ -396,15 +417,16 @@ async function modelCagir(mesajlar, { araclarla = true, model = SEC.model, sessi
       const t = await r.text();
       if (r.status === 401) { b.dur(); throw new Error('Anahtar geçersiz. /login'); }
       if (r.status === 400 && /exceed|context/i.test(t)) { b.dur(); const e = new Error('Bağlam doldu'); e.baglamAsimi = true; throw e; }
+      if (r.status === 500 && /parse tool call|Failed to parse/i.test(t)) { b.dur(); const e = new Error('Araç çağrısı bozuk'); e.bozukArac = true; throw e; }
       if (r.status >= 500 && deneme < 6) { deneme++; b.yaz(`Sunucu hazırlanıyor, tekrar deneniyor (${deneme}/6)`); await new Promise((ok) => setTimeout(ok, 3000 * deneme)); continue; }
       b.dur(); throw new Error(`Sunucu hatası ${r.status}: ${t.slice(0, 200)}`);
     } catch (e) {
       if (e.name === 'AbortError') { b.dur(); throw e; }
-      if (deneme < 6 && !e.baglamAsimi && !/Anahtar|Sunucu hatası/.test(e.message)) { deneme++; b.yaz(`Bağlantı kurulamadı, tekrar deneniyor (${deneme}/6)`); await new Promise((ok) => setTimeout(ok, 3000 * deneme)); continue; }
+      if (deneme < 6 && !e.baglamAsimi && !e.bozukArac && !/Anahtar|Sunucu hatası/.test(e.message)) { deneme++; b.yaz(`Bağlantı kurulamadı, tekrar deneniyor (${deneme}/6)`); await new Promise((ok) => setTimeout(ok, 3000 * deneme)); continue; }
       b.dur(); throw e;
     }
   }
-  let metin = '', basladi = false, kullanim = null; const cagrilar = []; const t0 = Date.now();
+  let metin = '', basladi = false, kullanim = null, bitis = null, dusunce = 0; const cagrilar = []; const t0 = Date.now();
   const dec = new TextDecoder(); let tampon = '';
   for await (const parca of r.body) {
     tampon += dec.decode(parca, { stream: true }); let i;
@@ -414,7 +436,8 @@ async function modelCagir(mesajlar, { araclarla = true, model = SEC.model, sessi
       let j; try { j = JSON.parse(v); } catch { continue; }
       if (j.error) { b.dur(); throw new Error(j.error.message || JSON.stringify(j.error)); }
       if (j.usage) kullanim = j.usage;
-      const d = j.choices?.[0]?.delta ?? {};
+      const d = j.choices?.[0]?.delta ?? {}; if (j.choices?.[0]?.finish_reason) bitis = j.choices[0].finish_reason;
+      if (d.reasoning_content) { dusunce += d.reasoning_content.length; b.yaz(`Düşünüyor · ${fmt(Math.round(dusunce / 3.5))} token`); }
       if (d.content) {
         metin += d.content;
         if (!sessiz && !/<tool_call>/.test(metin)) { if (!basladi) { b.dur(); basladi = true; if (!SEC.print) process.stdout.write(mor('⏺ ')); } if (SEC.format === 'text') process.stdout.write(d.content); else if (SEC.format === 'stream-json') console.log(JSON.stringify({ type: 'text', text: d.content })); }
@@ -439,7 +462,7 @@ async function modelCagir(mesajlar, { araclarla = true, model = SEC.model, sessi
     if (sn > 0.3 && kullanim.completion_tokens) OTURUM.kullanim.hiz = kullanim.completion_tokens / sn;
     OTURUM.sonGirdi = kullanim.prompt_tokens || 0; kullanimEkle(kullanim.prompt_tokens || 0, kullanim.completion_tokens || 0);
   }
-  return { metin: metin.replace(/<tool_call>[\s\S]*?<\/tool_call>/g, '').trim(), cagrilar: cagrilar.filter((c) => c && c.function.name) };
+  return { metin: metin.replace(/<tool_call>[\s\S]*?<\/tool_call>/g, '').trim(), cagrilar: cagrilar.filter((c) => c && c.function.name), kesildi: bitis === 'length' };
 }
 
 /* ================= izinler ================= */
@@ -525,16 +548,30 @@ async function gorev(istek) {
   mesajlar.push({ role: 'user', content: istek }); OTURUM.mesajlar = mesajlar;
   const bas = mesajlar.length - 1;
   const sinir = SEC.print ? SEC.maxTurns : 200;
-  const gorulen = new Map(); let uzman = 0, duzeltme = 0, hataSayisi = 0;
+  const gorulen = new Map(); let uzman = 0, duzeltme = 0, hataSayisi = 0, bozuk = 0;
   for (let tur = 0; tur < sinir; tur++) {
     if (tur > 0) araMesajlariEkle();
     bagamSigdir(); mesajlar[0] = sistemMesaji(); await sikistir();
     let yanit;
     const model = uzman > 0 ? 'fluxverys-uzman' : SEC.model;
     if (uzman > 0) uzman--;
-    try { yanit = await modelCagir(mesajlar, { model }); }
-    catch (e) { if (!e.baglamAsimi) throw e; await sikistir(true); yanit = await modelCagir(mesajlar, { model }); }
-    const { metin, cagrilar } = yanit;
+    // kısa sohbet hızlı; kod/araç işinde model önce düşünür
+    const dusun = tur > 0 || istek.length > 60 || /yaz|kur|oluştur|düzelt|ekle|hata|bug|test|kod|proje|refactor|implement|fix|build|create|write/i.test(istek);
+    try { yanit = await modelCagir(mesajlar, { model, dusun }); }
+    catch (e) {
+      if (e.bozukArac && bozuk < 3) {
+        bozuk++; console.log(sari('  ◆ Model geçersiz bir araç çağrısı üretti (çok uzun içerik), parça parça yazması isteniyor.'));
+        mesajlar.push({ role: 'user', content: '[Sistem] Son araç çağrın geçersiz JSON oldu (içerik çok uzundu ya da kesildi). Büyük dosyaları tek seferde yazma: önce Write ile kısa bir iskelet yaz, sonra Edit ile bölüm bölüm (her biri en fazla ~150 satır) ekle.' });
+        continue;
+      }
+      if (!e.baglamAsimi) throw e; await sikistir(true); yanit = await modelCagir(mesajlar, { model, dusun });
+    }
+    const { metin, cagrilar, kesildi } = yanit;
+    if (kesildi && bozuk < 3) {
+      bozuk++; console.log(sari('  ◆ Çıktı sınırına takıldı, devam ettiriliyor.'));
+      if (cagrilar.length) { mesajlar.push({ role: 'user', content: '[Sistem] Çıktın uzunluk sınırında kesildi, araç çağrısı yarım kaldı ve UYGULANMADI. Dosyayı daha küçük parçalarla yaz (Write ile iskelet, sonra Edit ile bölüm bölüm).' }); continue; }
+      mesajlar.push({ role: 'assistant', content: metin }, { role: 'user', content: '[Sistem] Cevabın kesildi, kaldığın yerden devam et.' }); continue;
+    }
     mesajlar.push(cagrilar.length ? { role: 'assistant', content: metin, tool_calls: cagrilar } : { role: 'assistant', content: metin });
     oturumKaydet();
     if (!cagrilar.length) {
@@ -569,7 +606,7 @@ async function gorev(istek) {
         const satirlar = sonuc.split('\n'); const ilk = satirlar.slice(0, 3).map((x) => x.slice(0, 150)).join('\n     ');
         process.stdout.write(soluk(`  ⎿  ${ilk}${satirlar.length > 3 ? `\n     … +${satirlar.length - 3} satır` : ''}\n`));
       }
-      if (/^HATA|çıkış kodu [1-9]/.test(sonuc)) hataSayisi++; else hataSayisi = 0;
+      if (/^HATA|çıkış kodu [1-9]|SÖZDİZİMİ HATASI/.test(sonuc)) hataSayisi++; else hataSayisi = 0;
       mesajlar.push({ role: 'tool', tool_call_id: c.id, name: ad, content: sonuc });
     }
     if (enCok >= 3 || hataSayisi >= 4) {
@@ -780,7 +817,7 @@ fetch('https://raw.githubusercontent.com/AbdulkadirCansiz/fluxverys-cli/main/pac
   const n = (v) => v.split('.').map(Number); const [a, b] = [n(p.version), n(SURUM)];
   if (a[0] > b[0] || (a[0] === b[0] && (a[1] > b[1] || (a[1] === b[1] && a[2] > b[2])))) console.log(sari(`  ◆ Yeni sürüm var: ${p.version} (sizde ${SURUM}) — güncellemek için: fluxverys update`));
 }).catch(() => {});
-saglik().then((s) => { if (s.ana !== 'loaded') console.log(soluk(`  (sunucu modeli hazırlıyor: ${s.ana})`)); }).catch((e) => console.log(kirmizi('  Sunucuya ulaşılamadı: ' + e.message)));
+saglik().then((s) => { const g = s.guncelleme; if (g?.guncellenen?.length) console.log(yesil(`  ◆ Modeller güncellendi: ${g.guncellenen.map((x) => x.dosya.replace(/\.gguf$/, '')).join(', ')}`)); if (g?.oneriler?.length) console.log(sari(`  ◆ ${g.oneriler.length} yeni model çıktı: ${g.oneriler.slice(0, 3).map((x) => x.depo).join(', ')}${g.oneriler.length > 3 ? '…' : ''}`)); return s; }).then((s) => { if (s.ana !== 'loaded') console.log(soluk(`  (sunucu modeli hazırlıyor: ${s.ana})`)); }).catch((e) => console.log(kirmizi('  Sunucuya ulaşılamadı: ' + e.message)));
 
 if (SEC.prompt.length) { const ilk = SEC.prompt.join(' '); console.log(kalin('> ') + ilk); await calistir(ilk); }
 
