@@ -1,15 +1,8 @@
 # Fluxverys CLI
 
-Kendi sunucunuzda çalışan yerel yapay zekâ modelleriyle terminalden kod yazan ajan. Proje klasörünüzde açılır; dosyaları okur, yazar, düzenler, kodda arama yapar, komut çalıştırır (test, derleme, git) ve sonucu doğrular.
+Kendi sunucunuzda çalışan yerel yapay zekâ modelleriyle terminalden kod yazan ajan. Proje klasörünüzde açılır; dosyaları okur, yazar, düzenler, kodda arama yapar, komut çalıştırır, projeyi sıfırdan kurar ve testlerle doğrular. Komutları ve bayrakları Claude Code CLI ile aynı mantıktadır.
 
-Arkada tek bir model yok: sunucudaki modeller "fluxverys" adı altında birleşir.
-
-| Model adı | Ne yapar |
-|---|---|
-| `fluxverys` | Otomatik: işe göre modeli seçer (varsayılan) |
-| `fluxverys-hizli` | Hızlı kod ve araç modeli |
-| `fluxverys-derin` | Büyük model, önce düşünür; zor işler için |
-| `fluxverys-konsey` | Birkaç model aynı soruyu ayrı ayrı cevaplar, en güçlüsü birleştirip tek cevap yazar (yavaş) |
+Arkada tek bir model yok: sunucudaki modeller **fluxverys** adı altında birlikte çalışır. Ana model ekran kartında sürekli hazır durur (ilk cevap beklemesiz), yanında bir denetçi model yaptığınız değişiklikleri arka planda inceler ve hata bulursa haber verir.
 
 ## Kurulum
 
@@ -19,49 +12,82 @@ Node.js 18 veya üstü gerekir. Başka bağımlılık yok.
 npm install -g github:AbdulkadirCansiz/fluxverys-cli
 ```
 
-Kurmadan denemek için:
+Linux'ta "EACCES" hatası alırsanız npm'in genel klasörünü kendi kullanıcınıza alın (bir kez):
 
 ```bash
-npx github:AbdulkadirCansiz/fluxverys-cli
+npm config set prefix ~/.npm-global
+echo 'export PATH=~/.npm-global/bin:$PATH' >> ~/.bashrc && source ~/.bashrc
+npm install -g github:AbdulkadirCansiz/fluxverys-cli
 ```
 
-## İlk ayar
+## Başlangıç
 
 ```bash
-fluxverys giris
-```
-
-Sunucu adresini ve anahtarı sorar, `~/.fluxverys/ayar.json` dosyasına kaydeder. Ortam değişkeniyle de verilebilir: `FLUXVERYS_ADRES`, `FLUXVERYS_ANAHTAR`, `FLUXVERYS_MODEL`.
-
-## Kullanım
-
-```bash
+fluxverys login        # sunucu adresi + anahtar
 cd projem
-fluxverys                       # etkileşimli oturum
-fluxverys -p "testleri çalıştır, kırılanları düzelt" -y   # tek görev
-fluxverys -m fluxverys-derin    # model seçerek aç
+fluxverys              # etkileşimli oturum
 ```
 
-Dosya yazma, düzenleme ve komut çalıştırma için her seferinde izin sorar: `e` evet, `h` hayır, `t` bu oturumda hepsine evet. `-y` ile hiç sormaz.
-
-Oturum içi komutlar:
+## Komut satırı
 
 | Komut | |
 |---|---|
-| `/model <ad>` | Modeli değiştir |
-| `/modeller` | Sunucudaki modelleri listele |
-| `/konsey <soru>` | Soruyu birden çok modele sorup birleşik cevap al |
-| `/temizle` | Konuşmayı sıfırla |
-| `/cikis` | Çık |
+| `fluxverys` | Etkileşimli oturum |
+| `fluxverys "istem"` | İstemle başlayan etkileşimli oturum |
+| `fluxverys -p "istem"` | Tek seferlik çalış, yazdır, çık |
+| `cat dosya \| fluxverys -p "açıkla"` | Boru ile girdi |
+| `fluxverys -c` | Bu klasördeki son konuşmayı sürdür |
+| `fluxverys -r [oturum]` | Bir konuşmayı seçip sürdür |
+| `fluxverys login` / `logout` | Giriş / çıkış |
+| `fluxverys usage` | Kullanım istatistikleri |
+| `fluxverys status` | Bağlantı ve model durumu |
+| `fluxverys doctor` | Kurulum denetimi |
+| `fluxverys update` | Son sürüme güncelle |
+| `fluxverys config get\|set\|list` | Ayarlar |
 
-Ctrl+C çalışan cevabı durdurur. Çok satırlı yazmak için satır sonuna `\` koyun.
+| Bayrak | |
+|---|---|
+| `--dangerously-skip-permissions` | Hiç izin sormadan çalış |
+| `--permission-mode <mod>` | `default`, `acceptEdits`, `plan`, `bypassPermissions` |
+| `--output-format <biçim>` | `text`, `json`, `stream-json` (-p ile) |
+| `--max-turns <n>` | En fazla araç turu (-p ile) |
+| `--allowedTools "Bash Edit"` | Bu araçlar için izin sorma |
+| `--disallowedTools "Bash"` | Araçları kapat |
+| `--add-dir <klasör>` | Ek çalışma klasörü |
+| `--system-prompt` / `--append-system-prompt` | Sistem talimatı |
+| `--verbose`, `-v`, `-h` | Ayrıntı, sürüm, yardım |
 
-Proje klasöründe `FLUXVERYS.md` (yoksa `CLAUDE.md` veya `AGENTS.md`) varsa, içindeki talimatlar her oturumda ajana verilir.
+## Oturum içi
+
+| Komut | |
+|---|---|
+| `/help` | Komutlar |
+| `/clear` | Yeni konuşma |
+| `/compact [odak]` | Konuşmayı özetleyip bağlamı küçült |
+| `/context` | Bağlam doluluğu |
+| `/usage`, `/cost` | Kullanım |
+| `/status` | Durum |
+| `/model` | Model |
+| `/permissions [mod]` | İzin modu |
+| `/resume` | Eski konuşmaya dön |
+| `/init` | Projeyi inceleyip FLUXVERYS.md yaz |
+| `/review` | Git değişikliklerini incele |
+| `/memory` | FLUXVERYS.md'yi göster |
+| `/add-dir`, `/export`, `/config`, `/doctor`, `/todos` | |
+| `/login`, `/logout`, `/exit` | |
+
+- `! komut` — kabukta doğrudan çalıştır (çıktısı ajana da iletilir)
+- `# not` — FLUXVERYS.md'ye kalıcı not ekle
+- **Shift+Tab** — izin modu: varsayılan → düzenlemeleri kabul et → plan modu
+- **Esc** veya **Ctrl+C** — çalışan cevabı durdur
+- Satır sonuna `\` koyarak çok satırlı yazın
+
+Proje klasöründe `FLUXVERYS.md` (yoksa `CLAUDE.md` veya `AGENTS.md`) varsa talimatlar her oturumda ajana verilir. `~/.fluxverys/FLUXVERYS.md` tüm projeler için geçerlidir.
 
 ## Araçlar
 
-`dosya_oku`, `dosya_yaz`, `dosya_duzenle`, `listele` (glob), `ara` (regex), `komut` (Linux/macOS'ta bash, Windows'ta PowerShell).
+`Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash` (Windows'ta PowerShell), `TodoWrite`.
 
 ## Sunucu tarafı
 
-CLI, OpenAI uyumlu `/v1/chat/completions` ve `/v1/models` uçlarını konuşur. Sunucuda llama.cpp (router modu) ve önünde "fluxverys" model adlarını gerçek modellere yönlendiren küçük bir kapı çalışır. Anahtarı yalnız sunucu yöneticisi verir.
+CLI, OpenAI uyumlu `/v1/chat/completions` ucunu konuşur. Sunucuda llama.cpp (router modu) ve önünde "fluxverys" adını gerçek modellere yönlendiren, modelleri sıcak tutan küçük bir kapı çalışır. Anahtarı sunucu yöneticisi verir.
