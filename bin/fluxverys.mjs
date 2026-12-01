@@ -8,7 +8,7 @@ import os from 'node:os';
 import readline from 'node:readline';
 import crypto from 'node:crypto';
 
-const SURUM = '0.2.2';
+const SURUM = '0.3.0';
 const BAGLAM = 32768;
 const KOK_DIZIN = path.join(os.homedir(), '.fluxverys');
 const AYAR_DOSYA = path.join(KOK_DIZIN, 'ayar.json');
@@ -373,7 +373,9 @@ function bekleyici(metin) {
 }
 let kontrol = null;
 async function modelCagir(mesajlar, { araclarla = true, model = SEC.model, sessiz = false, maxTokens = 8192 } = {}) {
-  const govde = { model, messages: mesajlar, stream: true, stream_options: { include_usage: true }, max_tokens: maxTokens, temperature: 0.3 };
+  // bağlama sığacak kadar çıktı iste (girdi + çıktı ≤ bağlam)
+  const tahminiGirdi = Math.round((JSON.stringify(mesajlar).length + (araclarla ? 6000 : 0)) / 3);
+  const govde = { model, messages: mesajlar, stream: true, stream_options: { include_usage: true }, max_tokens: Math.max(512, Math.min(maxTokens, BAGLAM - tahminiGirdi - 256)), temperature: 0.3 };
   if (araclarla) { govde.tools = aracTanim(); govde.tool_choice = 'auto'; }
   const b = sessiz ? { dur() {}, yaz() {} } : bekleyici('Düşünüyor');
   let r, deneme = 0;
@@ -437,7 +439,8 @@ async function izinAl(ad, arac, a) {
   if (SEC.print || !process.stdin.isTTY) return false;
   const ozet = arac.ozet ? arac.ozet(a) : '';
   console.log(`\n${sari('╭─ ' + (ad === 'Bash' ? 'Komut çalıştırılsın mı?' : 'Dosya değişsin mi?'))}\n${ozet.split('\n').map((x) => sari('│ ') + x).join('\n')}\n${sari('╰─')}`);
-  const c = (await satirOku(`  ${kalin('1')} Evet  ${kalin('2')} Evet, bu oturumda ${ad} için hep  ${kalin('3')} Hayır  › `)).trim().toLowerCase();
+  console.log(`  ${kalin('1')} Evet   ${kalin('2')} Evet, bu oturumda ${ad} için hep sorma   ${kalin('3')} Hayır`);
+  const c = (await satirOku('1/2/3 › ')).trim().toLowerCase();
   if (c === '2' || c.startsWith('t')) { oturumIzin.add(ad); return true; }
   return c === '1' || c === '' || c.startsWith('e') || c === 'y';
 }
@@ -463,12 +466,22 @@ function bagamSigdir() {
   const tahmin = () => mesajlar.reduce((t, m) => t + JSON.stringify(m).length, 0) / 3.2;
   for (const m of mesajlar) { if (tahmin() < BAGLAM * 0.7) break; if (m.role === 'tool' && m.content.length > 500) m.content = m.content.slice(0, 400) + '\n…(eski çıktı kısaltıldı)'; }
 }
+// çalışma sürerken kullanıcının yazdığı (komut olmayan) mesajları bir sonraki model adımına ekler
+function araMesajlariEkle() {
+  const ek = kuyruk.filter((x) => !/^[/!#]/.test(x.trim()));
+  if (!ek.length) return;
+  for (const x of ek) kuyruk.splice(kuyruk.indexOf(x), 1);
+  mesajlar.push({ role: 'user', content: '[Kullanıcı çalışma sırasında ekledi]\n' + ek.join('\n') });
+  console.log('\r\x1b[2K' + soluk('  ↳ mesajınız çalışan işe eklendi'));
+}
 async function gorev(istek) {
   if (incelemeNotu) { istek += `\n\n[Arka plan denetçisinin önceki değişikliklerle ilgili notu: ${incelemeNotu}]`; incelemeNotu = null; }
   mesajlar.push({ role: 'user', content: istek }); OTURUM.mesajlar = mesajlar;
   const sinir = SEC.print ? SEC.maxTurns : 80;
   for (let tur = 0; tur < sinir; tur++) {
+    if (tur > 0) araMesajlariEkle();
     bagamSigdir(); mesajlar[0] = sistemMesaji();
+    if (OTURUM.sonGirdi > BAGLAM * 0.85) { console.log(soluk('  (bağlam doluyor, eski araç çıktıları kısaltılıyor)')); for (const m of mesajlar) if (m.role === 'tool' && m.content.length > 300) m.content = m.content.slice(0, 200) + '\n…(kısaltıldı)'; OTURUM.sonGirdi = 0; }
     const { metin, cagrilar } = await modelCagir(mesajlar);
     mesajlar.push(cagrilar.length ? { role: 'assistant', content: metin, tool_calls: cagrilar } : { role: 'assistant', content: metin });
     oturumKaydet();
@@ -500,7 +513,7 @@ async function oturumSec() {
   let l = oturumlar(), hepsi = false;
   if (!l.length) { l = oturumlar(true); hepsi = true; if (!l.length) { console.log(soluk('Kayıtlı konuşma yok.')); return false; } console.log(soluk('Bu klasörde konuşma yok; tüm klasörlerdekiler:')); }
   l.slice(0, 25).forEach((o, i) => console.log(`  ${kalin(String(i + 1).padStart(2))}  ${soluk(o.id.slice(0, 8))}  ${zaman(o.guncellendi)}  ${String(o.baslik).slice(0, 50)}  ${soluk(o.mesajlar.length + ' mesaj' + (hepsi || o.cwd !== CWD ? ' · ' + o.cwd : ''))}`));
-  const c = +(await (rl ? satirOku('Numara: ') : soruSor('Numara: '))); const o = l[c - 1]; if (!o) return false;
+  const c = +(await (etkilesimli ? satirOku('Numara: ') : soruSor('Numara: '))); const o = l[c - 1]; if (!o) return false;
   yukle(o); return true;
 }
 function yukle(o) {
@@ -509,7 +522,8 @@ function yukle(o) {
   OTURUM = o; mesajlar = o.mesajlar; if (mesajlar[0]?.role === 'system') mesajlar[0] = sistemMesaji();
   console.log(soluk(`↻ Sürdürülüyor: ${String(o.baslik).slice(0, 60)} (${o.mesajlar.length} mesaj) · klasör: ${CWD}`));
 }
-let rl = null;
+let etkilesimli = false;
+const kuyruk = []; let mesgul = false;
 if (SEC.cont) { const o = oturumlar()[0]; if (o) yukle(o); }
 else if (SEC.resume !== null) { const o = SEC.resume ? oturumlar(true).find((x) => x.id.startsWith(SEC.resume)) : null; if (o) yukle(o); else { if (SEC.resume) console.log(sari(`Konuşma bulunamadı: ${SEC.resume}`)); if (!SEC.print) await oturumSec(); } }
 if (!mesajlar.length) mesajlar = [sistemMesaji()];
@@ -527,43 +541,123 @@ if (SEC.print) {
   } catch (e) { console.error('Hata: ' + e.message); process.exit(1); }
 }
 
-/* ================= etkileşimli oturum ================= */
-readline.emitKeypressEvents(process.stdin);
-rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true, historySize: 300, completer: (l) => { const k = Object.keys(KOMUTLAR).map((x) => '/' + x); const h = l.startsWith('/') ? k.filter((x) => x.startsWith(l)) : []; return [h, l]; } });
-let bekleyenCozum = null;
-const kuyruk = []; let mesgul = false;
-rl.on('line', (l) => {
-  if (bekleyenCozum) { const f = bekleyenCozum; bekleyenCozum = null; f(l); return; }
-  if (mesgul && l.trim()) { kuyruk.push(l); process.stdout.write(soluk(`  ↳ sıraya alındı: ${l.slice(0, 80)}\n`)); }
-});
-function istemMetni() { return kalin(mavi('> ')); }
+/* ================= etkileşimli oturum: altta sabit yazma alanı (Claude tarzı) ================= */
+// Ekranın alt 4 satırı yazma alanına ayrılır; ajanın çıktısı üstteki kaydırma bölgesinde akar.
+// Yazdıklarınız çıktıya karışmaz; çalışma sürerken yazılan mesajlar çalışan işe eklenir.
+etkilesimli = true;
+const TAM_EKRAN = !!(process.stdin.isTTY && process.stdout.isTTY);
+const hamYaz = process.stdout.write.bind(process.stdout);
+const E = { H: 0, W: 0, aktif: false, tampon: '', imlec: 0, gecmis: [], gIdx: -1, taslak: '', sonCtrlC: 0 };
+const ALT_SATIR = 4;
+let bekleyenCozum = null, bekleyenEtiket = null, uyandirici = null;
+const gorunur = (x) => String(x).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').length;
 function altBilgi() {
-  const sol = SEC.mode === 'default' ? soluk('? /help · shift+tab izin modu · esc durdur · ! kabuk') : (SEC.mode === 'bypassPermissions' ? kirmizi('⏵⏵ izinler atlanıyor') : sari('⏵⏵ ' + MOD_AD[SEC.mode])) + soluk(' (shift+tab)');
-  const yuzde = OTURUM?.sonGirdi ? soluk(`  · bağlam %${Math.min(100, Math.round((100 * OTURUM.sonGirdi) / BAGLAM))}`) : '';
-  return sol + yuzde;
+  let sol;
+  if (SEC.mode === 'bypassPermissions') sol = kirmizi('⏵⏵ izinler atlanıyor');
+  else if (SEC.mode !== 'default') sol = sari('⏵⏵ ' + MOD_AD[SEC.mode]) + soluk(' (shift+tab)');
+  else sol = soluk('? /help · shift+tab izin modu · ! kabuk · # not');
+  const sag = [mesgul ? 'esc durdur' : '', kuyruk.length ? `${kuyruk.length} mesaj sırada` : '', OTURUM?.sonGirdi ? `bağlam %${Math.min(100, Math.round((100 * OTURUM.sonGirdi) / BAGLAM))}` : ''].filter(Boolean).join(' · ');
+  return ' ' + sol + (sag ? soluk('  ·  ' + sag) : '');
 }
-const cizgi = () => soluk('─'.repeat(Math.max(20, (process.stdout.columns || 80) - 1)));
-function satirOku(soru) { return new Promise((ok) => { bekleyenCozum = ok; rl.setPrompt(soru); rl.prompt(); }); }
-// Claude tarzı yazma alanı: üstte çizgi, altta çizgi + bilgi satırı; imleç ortada
-async function girdiAl() {
-  if (!tty) return satirOku('> ');
-  process.stdout.write(`${cizgi()}\n\n${cizgi()}\n${altBilgi()}\x1b[2A\r`);
-  const l = await satirOku(istemMetni());
-  process.stdout.write('\x1b[J');
-  return l;
+function ciz() {
+  if (!E.aktif) return;
+  const { H, W } = E;
+  const etiket = bekleyenEtiket ?? '> ';
+  const genis = Math.max(10, W - gorunur(etiket) - 3);
+  const metin = E.tampon.replace(/\n/g, '⏎');
+  const bas = Math.max(0, E.imlec - genis + 1);
+  const gorunen = metin.slice(bas, bas + genis);
+  const yer = !E.tampon ? soluk(bekleyenEtiket ? '' : mesgul ? 'Çalışırken yazabilirsiniz — mesajınız çalışan işe eklenir' : 'Ne yapalım?') : '';
+  const cerceve = soluk('─'.repeat(W - 1));
+  hamYaz(`\x1b[?25l\x1b[${H - 3};1H\x1b[2K${cerceve}\x1b[${H - 2};1H\x1b[2K${kalin(mavi(etiket))}${gorunen}${yer}\x1b[${H - 1};1H\x1b[2K${cerceve}\x1b[${H};1H\x1b[2K${altBilgi().slice(0, W + 40)}\x1b[${H - 2};${gorunur(etiket) + 1 + (E.imlec - bas)}H\x1b[?25h`);
 }
-process.stdin.on('keypress', (_s, k) => {
-  if (!k) return;
-  if (k.name === 'escape') { if (aktifKomut) aktifKomut.durdur(); if (kontrol) kontrol.abort(); }
-  if (k.name === 'tab' && k.shift && bekleyenCozum && !kontrol) {
-    if (SEC.mode === 'bypassPermissions') return;
-    SEC.mode = MOD_SIRA[(MOD_SIRA.indexOf(SEC.mode) + 1) % MOD_SIRA.length];
-    // alt bilgi satırını yerinde güncelle
-    process.stdout.write(`\x1b7\x1b[2B\r\x1b[2K${altBilgi()}\x1b8`);
+function ekranKur() {
+  E.H = process.stdout.rows || 24; E.W = process.stdout.columns || 80;
+  hamYaz(`\x1b[${E.H - ALT_SATIR + 1};1H\x1b[J`);           // alttaki 4 satırı temizle
+  hamYaz(`\x1b[1;${E.H - ALT_SATIR}r`);                      // kaydırma bölgesi: üst kısım
+  hamYaz(`\x1b[${E.H - ALT_SATIR};1H\x1b7`);                 // çıktı imleci bölgenin sonunda
+  E.aktif = true; ciz();
+}
+function ekranBirak() {
+  if (!E.aktif) return; E.aktif = false;
+  hamYaz(`\x1b[r\x1b[${E.H - ALT_SATIR + 1};1H\x1b[J`);
+  try { process.stdin.setRawMode(false); } catch {}
+}
+if (TAM_EKRAN) {
+  // tüm çıktılar üst bölgeye yazılır, ardından yazma alanı yeniden çizilir
+  process.stdout.write = (parca, ...r) => { if (!E.aktif) return hamYaz(parca, ...r); hamYaz('\x1b8' + parca + '\x1b7'); ciz(); const cb = r.find((x) => typeof x === 'function'); if (cb) cb(); return true; };
+  for (let i = 0; i < ALT_SATIR; i++) hamYaz('\n');            // alt alan için yer aç
+  ekranKur();
+  process.stdout.on('resize', () => { hamYaz('\x1b[r'); ekranKur(); });
+  process.on('exit', ekranBirak);
+  readline.emitKeypressEvents(process.stdin);
+  process.stdin.setRawMode(true); process.stdin.resume();
+  process.stdin.on('keypress', tusBasildi);
+} else {
+  // terminal değilse (boru) satır satır oku
+  const rlb = readline.createInterface({ input: process.stdin, terminal: false });
+  rlb.on('line', (l) => girdiGeldi(l));
+  rlb.on('close', () => { girdiGeldi('/exit'); });
+}
+function girdiGeldi(l) {
+  if (bekleyenCozum) { const f = bekleyenCozum; bekleyenCozum = null; bekleyenEtiket = null; f(l); ciz(); return; }
+  if (!l.trim()) return;
+  kuyruk.push(l);
+  if (mesgul) console.log(`\r\x1b[2K${soluk('  ↳')} ${l.replace(/\n/g, ' ').slice(0, 200)} ${soluk('(çalışan işe eklenecek)')}`);
+  if (uyandirici) { const u = uyandirici; uyandirici = null; u(); }
+  ciz();
+}
+function sonrakiGirdi() { return kuyruk.length ? Promise.resolve(kuyruk.shift()) : new Promise((ok) => { uyandirici = () => ok(kuyruk.shift()); }); }
+function satirOku(soru) { return new Promise((ok) => { bekleyenCozum = ok; bekleyenEtiket = soru; ciz(); }); }
+function modDegis() {
+  if (SEC.mode === 'bypassPermissions') return;
+  SEC.mode = MOD_SIRA[(MOD_SIRA.indexOf(SEC.mode) + 1) % MOD_SIRA.length]; ciz();
+}
+function ctrlC() {
+  if (aktifKomut) { aktifKomut.durdur(); return; }
+  if (kontrol) { kontrol.abort(); return; }
+  if (E.tampon) { E.tampon = ''; E.imlec = 0; ciz(); return; }
+  if (Date.now() - E.sonCtrlC < 2000) cik();
+  E.sonCtrlC = Date.now(); console.log(soluk('Çıkmak için tekrar Ctrl+C (ya da /exit)'));
+}
+function tusBasildi(str, k = {}) {
+  const T = E;
+  if (k.ctrl && k.name === 'c') return ctrlC();
+  if (k.ctrl && k.name === 'd') { if (!T.tampon) cik(); return; }
+  if (k.name === 'escape') { if (aktifKomut) aktifKomut.durdur(); if (kontrol) kontrol.abort(); return; }
+  if (k.name === 'tab' && k.shift) return modDegis();
+  if ((k.name === 'return' || k.name === 'enter') && k.meta) { T.tampon = T.tampon.slice(0, T.imlec) + '\n' + T.tampon.slice(T.imlec); T.imlec++; return ciz(); }
+  if (k.name === 'return' || k.name === 'enter') {
+    let l = T.tampon;
+    if (l.endsWith('\\')) { T.tampon = l.slice(0, -1) + '\n'; T.imlec = T.tampon.length; return ciz(); }
+    T.tampon = ''; T.imlec = 0; T.gIdx = -1;
+    if (l.trim() && !bekleyenCozum) { T.gecmis.push(l); if (T.gecmis.length > 300) T.gecmis.shift(); }
+    return girdiGeldi(l);
   }
-});
-rl.on('SIGINT', () => { if (aktifKomut) { aktifKomut.durdur(); return; } if (kontrol) { kontrol.abort(); return; } if (rl.line) { rl.write(null, { ctrl: true, name: 'u' }); return; } process.stdout.write('\x1b[J'); console.log(soluk('\nÇıkmak için tekrar Ctrl+C ya da /exit')); rl.once('SIGINT', cik); });
-function cik() { oturumKaydet(); process.stdout.write('\x1b[J'); if (OTURUM?.mesajlar?.length > 1) console.log(soluk(`\nDevam etmek için: fluxverys --resume ${OTURUM.id.slice(0, 8)}   (ya da bu klasörde: fluxverys -c)`)); process.exit(0); }
+  if (k.name === 'backspace') { if (T.imlec > 0) { T.tampon = T.tampon.slice(0, T.imlec - 1) + T.tampon.slice(T.imlec); T.imlec--; } return ciz(); }
+  if (k.name === 'delete') { T.tampon = T.tampon.slice(0, T.imlec) + T.tampon.slice(T.imlec + 1); return ciz(); }
+  if (k.name === 'left') { T.imlec = Math.max(0, T.imlec - 1); return ciz(); }
+  if (k.name === 'right') { T.imlec = Math.min(T.tampon.length, T.imlec + 1); return ciz(); }
+  if (k.name === 'home' || (k.ctrl && k.name === 'a')) { T.imlec = 0; return ciz(); }
+  if (k.name === 'end' || (k.ctrl && k.name === 'e')) { T.imlec = T.tampon.length; return ciz(); }
+  if (k.ctrl && k.name === 'u') { T.tampon = T.tampon.slice(T.imlec); T.imlec = 0; return ciz(); }
+  if (k.ctrl && k.name === 'w') { const o = T.tampon.slice(0, T.imlec).replace(/\S+\s*$/, ''); T.tampon = o + T.tampon.slice(T.imlec); T.imlec = o.length; return ciz(); }
+  if (k.name === 'up') { if (!T.gecmis.length) return; if (T.gIdx === -1) { T.taslak = T.tampon; T.gIdx = T.gecmis.length; } T.gIdx = Math.max(0, T.gIdx - 1); T.tampon = T.gecmis[T.gIdx]; T.imlec = T.tampon.length; return ciz(); }
+  if (k.name === 'down') { if (T.gIdx === -1) return; T.gIdx++; if (T.gIdx >= T.gecmis.length) { T.gIdx = -1; T.tampon = T.taslak; } else T.tampon = T.gecmis[T.gIdx]; T.imlec = T.tampon.length; return ciz(); }
+  if (k.name === 'tab') {
+    if (T.tampon.startsWith('/')) { const h = Object.keys(KOMUTLAR).map((x) => '/' + x).filter((x) => x.startsWith(T.tampon)); if (h.length === 1) { T.tampon = h[0] + ' '; T.imlec = T.tampon.length; } else if (h.length > 1) console.log(soluk('  ' + h.join('  '))); }
+    return ciz();
+  }
+  if (str && !k.ctrl && !k.meta && !/[\x00-\x08\x0b-\x1f\x7f]/.test(str)) {
+    const ek = str.replace(/\r\n?/g, '\n');
+    T.tampon = T.tampon.slice(0, T.imlec) + ek + T.tampon.slice(T.imlec); T.imlec += ek.length; ciz();
+  }
+}
+function cik() {
+  oturumKaydet(); ekranBirak();
+  if (OTURUM?.mesajlar?.length > 1) hamYaz(soluk(`Devam etmek için: fluxverys --resume ${OTURUM.id.slice(0, 8)}   (ya da bu klasörde: fluxverys -c)`) + '\n');
+  process.exit(0);
+}
 
 const KOMUTLAR = {
   help: ['Komutları göster', () => console.log(Object.entries(KOMUTLAR).map(([k, [d]]) => `  ${mavi('/' + k.padEnd(14))} ${d}`).join('\n') + soluk('\n\n  ! komut  → kabukta çalıştır · # not → FLUXVERYS.md\'ye ekle · shift+tab → izin modu · esc → durdur'))],
@@ -612,10 +706,10 @@ if (SEC.prompt.length) { const ilk = SEC.prompt.join(' '); console.log(kalin('> 
 
 for (;;) {
   if (incelemeNotu) { console.log(sari('◆ Arka plan denetçisi bir şey buldu:\n') + soluk(incelemeNotu.split('\n').map((x) => '  ' + x).join('\n')) + soluk('\n  (bir sonraki mesajınızda ajana iletilecek)')); }
-  let g = kuyruk.length ? kuyruk.shift() : await girdiAl();
-  while (g.endsWith('\\')) g = g.slice(0, -1) + '\n' + (await satirOku(soluk('  ')));
-  g = g.trim(); if (!g) continue;
-  if (g.startsWith('!')) { const s = await ARACLAR.Bash.calis({ command: g.slice(1).trim() }); console.log(s.replace(/^çıkış kodu \d+\n/, '')); mesajlar.push({ role: 'user', content: `(Kullanıcı kabukta çalıştırdı: ${g.slice(1).trim()})\n${kisalt(s, 4000)}` }); continue; }
+  ciz();
+  let g = (await sonrakiGirdi()).trim(); if (!g) continue;
+  console.log('\n' + kalin(mavi('> ')) + g.replace(/\n/g, '\n  '));
+  if (g.startsWith('!')) { mesgul = true; const s = await ARACLAR.Bash.calis({ command: g.slice(1).trim() }); mesgul = false; console.log(s.replace(/^çıkış kodu \d+\n/, '')); mesajlar.push({ role: 'user', content: `(Kullanıcı kabukta çalıştırdı: ${g.slice(1).trim()})\n${kisalt(s, 4000)}` }); continue; }
   if (g.startsWith('#')) { const y = path.join(CWD, 'FLUXVERYS.md'); appendFileSync(y, (existsSync(y) ? '\n' : '# Proje talimatı\n\n') + '- ' + g.slice(1).trim() + '\n'); console.log(soluk('FLUXVERYS.md\'ye eklendi.')); continue; }
   if (g.startsWith('/')) {
     const [k, ...r] = g.slice(1).split(' '); const kom = KOMUTLAR[k];
@@ -623,5 +717,5 @@ for (;;) {
     try { await kom[1](r.join(' ').trim()); } catch (e) { console.log(kirmizi('Hata: ' + e.message)); }
     continue;
   }
-  await calistir(g); console.log('');
+  await calistir(g);
 }
