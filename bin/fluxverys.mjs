@@ -8,7 +8,7 @@ import os from 'node:os';
 import readline from 'node:readline';
 import crypto from 'node:crypto';
 
-const SURUM = '0.2.1';
+const SURUM = '0.2.2';
 const BAGLAM = 32768;
 const KOK_DIZIN = path.join(os.homedir(), '.fluxverys');
 const AYAR_DOSYA = path.join(KOK_DIZIN, 'ayar.json');
@@ -176,7 +176,7 @@ if (!AYAR.adres || !AYAR.anahtar) {
 }
 
 /* ================= araçlar (claude ile aynı adlar) ================= */
-const CWD = process.cwd();
+let CWD = process.cwd();
 const YOK_SAY = new Set(['node_modules', '.git', 'dist', 'build', '.next', '__pycache__', '.venv', 'venv', '.cache', 'coverage', '.idea', '.vs', 'bin', 'obj']);
 const tamYol = (y) => path.resolve(CWD, String(y || '.').replace(/^~(?=$|[\\/])/, os.homedir()));
 const kisalt = (s, n = 20000) => (s.length > n ? s.slice(0, n) + `\n…(${s.length - n} karakter kesildi)` : s);
@@ -345,15 +345,22 @@ Bugün: ${new Date().toISOString().slice(0, 10)}${projeNotu()}${SEC.append ? '\n
 }
 
 /* ================= oturum kaydı ================= */
-const PROJE_DIZIN = path.join(KOK_DIZIN, 'projects', crypto.createHash('sha1').update(CWD.toLowerCase()).digest('hex').slice(0, 16));
+const projeDizin = (k = CWD) => path.join(KOK_DIZIN, 'projects', crypto.createHash('sha1').update(k.toLowerCase()).digest('hex').slice(0, 16));
 function oturumYeni() { OTURUM = { id: crypto.randomUUID(), cwd: CWD, olusturuldu: Date.now(), guncellendi: Date.now(), baslik: '', mesajlar: [], kullanim: { istek: 0, girdi: 0, cikti: 0, hiz: 0 } }; }
 function oturumKaydet() {
   if (!OTURUM || !OTURUM.mesajlar.length) return;
   OTURUM.guncellendi = Date.now(); if (!OTURUM.baslik) OTURUM.baslik = String(OTURUM.mesajlar.find((m) => m.role === 'user')?.content ?? '').slice(0, 70);
-  try { mkdirSync(PROJE_DIZIN, { recursive: true }); writeFileSync(path.join(PROJE_DIZIN, OTURUM.id + '.json'), JSON.stringify(OTURUM)); } catch {}
+  try { const pd = projeDizin(OTURUM.cwd); mkdirSync(pd, { recursive: true }); writeFileSync(path.join(pd, OTURUM.id + '.json'), JSON.stringify(OTURUM)); } catch {}
 }
-function oturumlar() {
-  try { return readdirSync(PROJE_DIZIN).filter((f) => f.endsWith('.json')).map((f) => { try { return JSON.parse(readFileSync(path.join(PROJE_DIZIN, f), 'utf8')); } catch { return null; } }).filter(Boolean).sort((a, b) => b.guncellendi - a.guncellendi); } catch { return []; }
+function dizindekiler(pd) {
+  try { return readdirSync(pd).filter((f) => f.endsWith('.json')).map((f) => { try { return JSON.parse(readFileSync(path.join(pd, f), 'utf8')); } catch { return null; } }).filter(Boolean); } catch { return []; }
+}
+// hepsi=true: tüm klasörlerdeki konuşmalar
+function oturumlar(hepsi = false) {
+  let l = [];
+  if (hepsi) { try { for (const d of readdirSync(path.join(KOK_DIZIN, 'projects'))) l.push(...dizindekiler(path.join(KOK_DIZIN, 'projects', d))); } catch {} }
+  else l = dizindekiler(projeDizin());
+  return l.sort((a, b) => b.guncellendi - a.guncellendi);
 }
 const zaman = (t) => new Date(t).toLocaleString('tr-TR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
@@ -490,15 +497,21 @@ async function gorev(istek) {
 /* ================= oturumu başlat / sürdür ================= */
 oturumYeni();
 async function oturumSec() {
-  const l = oturumlar(); if (!l.length) { console.log(soluk('Bu klasörde kayıtlı konuşma yok.')); return false; }
-  l.slice(0, 20).forEach((o, i) => console.log(`  ${kalin(String(i + 1).padStart(2))}  ${soluk(o.id.slice(0, 8))}  ${zaman(o.guncellendi)}  ${o.baslik}  ${soluk(o.mesajlar.length + ' mesaj')}`));
+  let l = oturumlar(), hepsi = false;
+  if (!l.length) { l = oturumlar(true); hepsi = true; if (!l.length) { console.log(soluk('Kayıtlı konuşma yok.')); return false; } console.log(soluk('Bu klasörde konuşma yok; tüm klasörlerdekiler:')); }
+  l.slice(0, 25).forEach((o, i) => console.log(`  ${kalin(String(i + 1).padStart(2))}  ${soluk(o.id.slice(0, 8))}  ${zaman(o.guncellendi)}  ${String(o.baslik).slice(0, 50)}  ${soluk(o.mesajlar.length + ' mesaj' + (hepsi || o.cwd !== CWD ? ' · ' + o.cwd : ''))}`));
   const c = +(await (rl ? satirOku('Numara: ') : soruSor('Numara: '))); const o = l[c - 1]; if (!o) return false;
   yukle(o); return true;
 }
-function yukle(o) { OTURUM = o; mesajlar = o.mesajlar; console.log(soluk(`↻ Sürdürülüyor: ${o.baslik} (${o.mesajlar.length} mesaj)`)); }
+function yukle(o) {
+  // konuşma başka klasörde başladıysa o klasöre geç (dosya işlemleri orada sürer)
+  if (o.cwd && o.cwd !== CWD && existsSync(o.cwd)) { try { process.chdir(o.cwd); CWD = o.cwd; } catch {} }
+  OTURUM = o; mesajlar = o.mesajlar; if (mesajlar[0]?.role === 'system') mesajlar[0] = sistemMesaji();
+  console.log(soluk(`↻ Sürdürülüyor: ${String(o.baslik).slice(0, 60)} (${o.mesajlar.length} mesaj) · klasör: ${CWD}`));
+}
 let rl = null;
 if (SEC.cont) { const o = oturumlar()[0]; if (o) yukle(o); }
-else if (SEC.resume !== null) { const l = oturumlar(); const o = SEC.resume ? l.find((x) => x.id.startsWith(SEC.resume)) : null; if (o) yukle(o); else if (!SEC.print) await oturumSec(); }
+else if (SEC.resume !== null) { const o = SEC.resume ? oturumlar(true).find((x) => x.id.startsWith(SEC.resume)) : null; if (o) yukle(o); else { if (SEC.resume) console.log(sari(`Konuşma bulunamadı: ${SEC.resume}`)); if (!SEC.print) await oturumSec(); } }
 if (!mesajlar.length) mesajlar = [sistemMesaji()];
 
 /* ================= tek seferlik (--print) ================= */
