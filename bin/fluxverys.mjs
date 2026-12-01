@@ -8,7 +8,7 @@ import os from 'node:os';
 import readline from 'node:readline';
 import crypto from 'node:crypto';
 
-const SURUM = '0.3.2';
+const SURUM = '0.4.0';
 let BAGLAM = 32768;
 const KOK_DIZIN = path.join(os.homedir(), '.fluxverys');
 const AYAR_DOSYA = path.join(KOK_DIZIN, 'ayar.json');
@@ -267,7 +267,7 @@ const ARACLAR = {
         s.split('\n').forEach((x, i) => { if (l.length < 300 && rx.test(x)) l.push(`${goreli(y)}:${i + 1}: ${x.trim().slice(0, 240)}`); });
         if (l.length >= 300) break;
       }
-      return l.length ? l.join('\n') : 'Eşleşme yok.';
+      return l.length ? l.join('\n') + (l.length >= 300 ? '\n…(300 sonuçta KESİLDİ — bu tüm eşleşmeler DEĞİL; sayım için Bash ile grep -c kullan)' : `\n(toplam ${l.length} eşleşme)`) : 'Eşleşme yok.';
     },
   },
   Bash: {
@@ -327,6 +327,9 @@ function projeNotu() {
   }
   return out.length ? '\n\n' + out.join('\n\n') : '';
 }
+const DERS_DOSYA = path.join(KOK_DIZIN, 'dersler.md');
+function derslerMetni() { try { const l = readFileSync(DERS_DOSYA, 'utf8').trim().split('\n').filter(Boolean).slice(-25); return l.length ? '\n\n# Geçmiş hatalardan dersler (tekrarlama)\n' + l.join('\n') : ''; } catch { return ''; } }
+function dersEkle(t) { try { mkdirSync(KOK_DIZIN, { recursive: true }); appendFileSync(DERS_DOSYA, `- ${new Date().toISOString().slice(0, 10)}: ${t.replace(/\s+/g, ' ').slice(0, 220)}\n`); } catch {} }
 function gitBilgi() { try { return '\nGit dalı: ' + execSync('git rev-parse --abbrev-ref HEAD', { cwd: CWD, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim(); } catch { return ''; } }
 function sistem() {
   if (SEC.system) return SEC.system;
@@ -339,10 +342,15 @@ function sistem() {
 - Değişiklikten sonra test/derleme/çalıştırma ile doğrula, hata varsa düzelt.
 - 3+ adımlı işlerde TodoWrite ile liste tut.
 - Bitince ne yaptığını 1-4 satırda söyle. Yapmadığını yaptım deme.
+UYDURMAMA (en önemli kural):
+- Görmediğin dosya, fonksiyon, sayı, çıktı, sürüm, API hakkında asla tahminle konuşma; önce araçla bak. Sayı/istatistik gerekiyorsa komutla ölç.
+- Araç çıktısında olmayan bir sonucu "oldu/geçti/çalışıyor" diye yazma. Test çalıştırmadıysan "test edilmedi" de.
+- Kesilmiş (…kesildi) çıktıyı tam sonuç sayma.
+- Emin değilsen bunu açıkça söyle ve nasıl doğrulanacağını yaz.
 ${SEC.mode === 'plan' ? '\nPLAN MODU: Dosya değiştirme ve komut çalıştırma kapalı. Yalnız oku, incele ve ayrıntılı bir uygulama planı yaz.\n' : ''}
 Çalışma klasörü: ${CWD}${SEC.addDirs.length ? '\nEk klasörler: ' + SEC.addDirs.join(', ') : ''}
 İşletim sistemi: ${process.platform} ${os.release()}${process.platform === 'win32' ? ' (Bash aracı PowerShell çalıştırır)' : ''}${gitBilgi()}
-Bugün: ${new Date().toISOString().slice(0, 10)}${projeNotu()}${SEC.append ? '\n\n' + SEC.append : ''}`;
+Bugün: ${new Date().toISOString().slice(0, 10)}${projeNotu()}${derslerMetni()}${SEC.append ? '\n\n' + SEC.append : ''}`;
 }
 
 /* ================= oturum kaydı ================= */
@@ -376,7 +384,7 @@ let kontrol = null;
 async function modelCagir(mesajlar, { araclarla = true, model = SEC.model, sessiz = false, maxTokens = 8192 } = {}) {
   // bağlama sığacak kadar çıktı iste (girdi + çıktı ≤ bağlam)
   const tahminiGirdi = Math.round((JSON.stringify(mesajlar).length + (araclarla ? 6000 : 0)) / 3);
-  const govde = { model, messages: mesajlar, stream: true, stream_options: { include_usage: true }, max_tokens: Math.max(512, Math.min(maxTokens, BAGLAM - tahminiGirdi - 256)), temperature: 0.3, repeat_penalty: 1.08, presence_penalty: 0.2 };
+  const govde = { model, messages: mesajlar, stream: true, stream_options: { include_usage: true }, max_tokens: Math.max(512, Math.min(maxTokens, BAGLAM - tahminiGirdi - 256)), temperature: 0.3 };
   if (araclarla) { govde.tools = aracTanim(); govde.tool_choice = 'auto'; }
   const b = sessiz ? { dur() {}, yaz() {} } : bekleyici('Düşünüyor');
   let r, deneme = 0;
@@ -411,6 +419,7 @@ async function modelCagir(mesajlar, { araclarla = true, model = SEC.model, sessi
         metin += d.content;
         if (!sessiz && !/<tool_call>/.test(metin)) { if (!basladi) { b.dur(); basladi = true; if (!SEC.print) process.stdout.write(mor('⏺ ')); } if (SEC.format === 'text') process.stdout.write(d.content); else if (SEC.format === 'stream-json') console.log(JSON.stringify({ type: 'text', text: d.content })); }
       }
+      if (d.tool_calls?.length) { const tc0 = cagrilar[d.tool_calls[0].index ?? 0]; const argUz = (tc0?.function.arguments.length ?? 0) + (d.tool_calls[0].function?.arguments?.length ?? 0); const adx = tc0?.function.name || d.tool_calls[0].function?.name || 'araç'; b.yaz(`${adx} hazırlanıyor · ${fmt(argUz)} karakter`); }
       for (const tc of d.tool_calls ?? []) {
         const c = (cagrilar[tc.index ?? 0] ??= { id: '', type: 'function', function: { name: '', arguments: '' } });
         if (tc.id) c.id = tc.id; if (tc.function?.name) c.function.name += tc.function.name; if (tc.function?.arguments) c.function.arguments += tc.function.arguments;
@@ -497,27 +506,54 @@ async function sikistir(zorla = false) {
   OTURUM.mesajlar = mesajlar; OTURUM.sonGirdi = 0; oturumKaydet();
   console.log(soluk('  ✻ Özetlendi, devam ediliyor.'));
 }
-let tekrarlar = [];
+// Son cevaptaki iddiaları bu görevdeki araç çıktılarıyla karşılaştırır (ikinci model). Sorun varsa metin döner.
+async function dogrula(bas) {
+  const parca = mesajlar.slice(bas);
+  if (!parca.some((m) => m.role === 'tool')) return null;
+  const duz = parca.map((m) => `${m.role === 'tool' ? 'ARAÇ ÇIKTISI' : m.role === 'user' ? 'KULLANICI' : 'ASİSTAN'}: ${String(m.content || '').slice(0, 2500)}${m.tool_calls ? ' [çağrı: ' + m.tool_calls.map((c) => c.function.name + ' ' + c.function.arguments.slice(0, 300)).join('; ') + ']' : ''}`).join('\n').slice(-24000);
+  try {
+    const { metin } = await modelCagir([
+      { role: 'system', content: 'Doğrulayıcısın. ASİSTAN\'ın EN SON mesajındaki her somut iddiayı (dosya oluşturuldu, test geçti, sayı, çıktı, çalışıyor vb.) ARAÇ ÇIKTILARI ile karşılaştır. Araç çıktısıyla desteklenmeyen ya da çelişen iddia varsa en fazla 4 madde kısa yaz. Hepsi destekleniyorsa yalnız TAMAM yaz. Stil yorumu yapma.' },
+      { role: 'user', content: duz },
+    ], { araclarla: false, model: 'fluxverys-inceleme', sessiz: true, maxTokens: 400 });
+    const t = (metin || '').trim();
+    return !t || /^TAMAM\b/i.test(t) ? null : t;
+  } catch { return null; }
+}
 async function gorev(istek) {
   if (incelemeNotu) { istek += `\n\n[Arka plan denetçisinin önceki değişikliklerle ilgili notu: ${incelemeNotu}]`; incelemeNotu = null; }
   mesajlar.push({ role: 'user', content: istek }); OTURUM.mesajlar = mesajlar;
-  const sinir = SEC.print ? SEC.maxTurns : 80;
+  const bas = mesajlar.length - 1;
+  const sinir = SEC.print ? SEC.maxTurns : 200;
+  const gorulen = new Map(); let uzman = 0, duzeltme = 0, hataSayisi = 0;
   for (let tur = 0; tur < sinir; tur++) {
     if (tur > 0) araMesajlariEkle();
     bagamSigdir(); mesajlar[0] = sistemMesaji(); await sikistir();
     let yanit;
-    try { yanit = await modelCagir(mesajlar); }
-    catch (e) { if (!e.baglamAsimi) throw e; await sikistir(true); yanit = await modelCagir(mesajlar); }
+    const model = uzman > 0 ? 'fluxverys-uzman' : SEC.model;
+    if (uzman > 0) uzman--;
+    try { yanit = await modelCagir(mesajlar, { model }); }
+    catch (e) { if (!e.baglamAsimi) throw e; await sikistir(true); yanit = await modelCagir(mesajlar, { model }); }
     const { metin, cagrilar } = yanit;
-    // döngü koruması: aynı cevap + aynı araç çağrısı tekrar ediyorsa önce uyar, sürerse durdur
-    const imza = metin.slice(0, 300) + '|' + cagrilar.map((c) => c.function.name + c.function.arguments).join(';');
-    tekrarlar.push(imza); if (tekrarlar.length > 8) tekrarlar.shift();
-    const ayni = tekrarlar.filter((x) => x === imza).length;
-    if (ayni >= 4) { console.log(sari('⚠ Ajan aynı adımı tekrar ediyor; döngü durduruldu. Ne yapılacağını yeniden yazın.')); mesajlar.push({ role: 'assistant', content: metin || '(döngü durduruldu)' }); tekrarlar = []; return metin; }
-    if (ayni === 3) { mesajlar.push({ role: 'user', content: '[Sistem: Aynı adımı 3 kez tekrarladın ve sonuç değişmedi. Bu yaklaşım çalışmıyor. Aynı şeyi tekrar deneme; ya gerçekten farklı bir yol izle ya da dur ve kullanıcıya neyin neden olmadığını kısaca açıkla.]' }); continue; }
     mesajlar.push(cagrilar.length ? { role: 'assistant', content: metin, tool_calls: cagrilar } : { role: 'assistant', content: metin });
     oturumKaydet();
-    if (!cagrilar.length) { arkaPlanIncele(); return metin; }
+    if (!cagrilar.length) {
+      // uydurma denetimi: son cevap araç çıktılarıyla uyuşuyor mu?
+      if (duzeltme < 2 && SEC.model === 'fluxverys') {
+        const b = bekleyici('Doğrulanıyor'); const sorun = await dogrula(bas); b.dur();
+        if (sorun) {
+          duzeltme++; dersEkle(sorun.split('\n')[0]);
+          console.log(sari('  ◆ Doğrulayıcı tutarsızlık buldu, düzeltiliyor:\n') + soluk(sorun.split('\n').map((x) => '    ' + x).join('\n')));
+          mesajlar.push({ role: 'user', content: `[Doğrulayıcı] Son cevabında araç çıktılarıyla desteklenmeyen iddialar var:\n${sorun}\nBunları araçlarla kontrol et, gerekiyorsa düzelt ve doğru sonucu yaz.` });
+          continue;
+        }
+        if (duzeltme === 0 && mesajlar.slice(bas).some((m) => m.role === 'tool')) console.log(soluk('  ✓ doğrulandı'));
+      }
+      arkaPlanIncele(); return metin;
+    }
+    // döngü tespiti: aynı araç çağrısı tekrar tekrar
+    for (const c of cagrilar) { const k = c.function.name + c.function.arguments; gorulen.set(k, (gorulen.get(k) || 0) + 1); }
+    const enCok = Math.max(...cagrilar.map((c) => gorulen.get(c.function.name + c.function.arguments)));
     for (const c of cagrilar) {
       const ad = c.function.name; const arac = ARACLAR[ad]; let a = {};
       try { a = JSON.parse(c.function.arguments || '{}'); } catch {}
@@ -533,7 +569,14 @@ async function gorev(istek) {
         const satirlar = sonuc.split('\n'); const ilk = satirlar.slice(0, 3).map((x) => x.slice(0, 150)).join('\n     ');
         process.stdout.write(soluk(`  ⎿  ${ilk}${satirlar.length > 3 ? `\n     … +${satirlar.length - 3} satır` : ''}\n`));
       }
+      if (/^HATA|çıkış kodu [1-9]/.test(sonuc)) hataSayisi++; else hataSayisi = 0;
       mesajlar.push({ role: 'tool', tool_call_id: c.id, name: ad, content: sonuc });
+    }
+    if (enCok >= 3 || hataSayisi >= 4) {
+      // takıldı: uyar ve bir sonraki 3 adımı daha güçlü (düşünen) modele ver
+      console.log(sari(`  ◆ ${enCok >= 3 ? 'Aynı adım tekrarlanıyor' : 'Üst üste hata'}; daha güçlü modele geçiliyor.`));
+      mesajlar.push({ role: 'user', content: `[Sistem] ${enCok >= 3 ? 'Aynı araç çağrısını tekrar tekrar yapıyorsun.' : 'Üst üste hata alıyorsun.'} Dur, sorunun kök nedenini düşün, farklı bir yol dene ya da yapamıyorsan nedenini açıkça söyleyip bitir.` });
+      uzman = 3; gorulen.clear(); hataSayisi = 0;
     }
   }
   return '(tur sınırına ulaşıldı)';
@@ -733,6 +776,10 @@ ${soluk('  /help komutlar · shift+tab izin modu · esc durdur · ! kabuk · # n
 ${soluk('  ' + CWD)}
 `);
 if (SEC.mode === 'bypassPermissions') console.log(kirmizi('  ⚠ İzinler atlanıyor (--dangerously-skip-permissions): dosya ve komutlar sormadan çalışır.'));
+fetch('https://raw.githubusercontent.com/AbdulkadirCansiz/fluxverys-cli/main/package.json', { signal: AbortSignal.timeout(4000) }).then((r) => r.json()).then((p) => {
+  const n = (v) => v.split('.').map(Number); const [a, b] = [n(p.version), n(SURUM)];
+  if (a[0] > b[0] || (a[0] === b[0] && (a[1] > b[1] || (a[1] === b[1] && a[2] > b[2])))) console.log(sari(`  ◆ Yeni sürüm var: ${p.version} (sizde ${SURUM}) — güncellemek için: fluxverys update`));
+}).catch(() => {});
 saglik().then((s) => { if (s.ana !== 'loaded') console.log(soluk(`  (sunucu modeli hazırlıyor: ${s.ana})`)); }).catch((e) => console.log(kirmizi('  Sunucuya ulaşılamadı: ' + e.message)));
 
 if (SEC.prompt.length) { const ilk = SEC.prompt.join(' '); console.log(kalin('> ') + ilk); await calistir(ilk); }
