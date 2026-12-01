@@ -8,8 +8,10 @@ import os from 'node:os';
 import readline from 'node:readline';
 import crypto from 'node:crypto';
 
-const SURUM = '0.5.0';
+const SURUM = '0.5.1';
 let BAGLAM = 32768, CIKTI_SINIRI = 32768;
+const DUSUNME_BUTCESI = 6000;   // token; aşılırsa düşünmeden yeniden dener
+const TUR_CIKTI = 24576;         // tek adımda en fazla çıktı (düşünme dahil)
 const KOK_DIZIN = path.join(os.homedir(), '.fluxverys');
 const AYAR_DOSYA = path.join(KOK_DIZIN, 'ayar.json');
 const KULLANIM_DOSYA = path.join(KOK_DIZIN, 'kullanim.json');
@@ -402,7 +404,7 @@ function bekleyici(metin) {
   return { dur() { clearInterval(t); process.stdout.write('\r\x1b[2K'); }, yaz(x) { m = x; } };
 }
 let kontrol = null;
-async function modelCagir(mesajlar, { araclarla = true, model = SEC.model, sessiz = false, maxTokens = CIKTI_SINIRI, dusun = false } = {}) {
+async function modelCagir(mesajlar, { araclarla = true, model = SEC.model, sessiz = false, maxTokens = Math.min(CIKTI_SINIRI, TUR_CIKTI), dusun = false } = {}) {
   // bağlama sığacak kadar çıktı iste (girdi + çıktı ≤ bağlam)
   const tahminiGirdi = Math.round((JSON.stringify(mesajlar).length + (araclarla ? 6000 : 0)) / 3);
   const govde = { model, messages: mesajlar, stream: true, stream_options: { include_usage: true }, max_tokens: Math.max(512, Math.min(maxTokens, BAGLAM - tahminiGirdi - 256)), temperature: dusun ? 0.6 : 0.3, chat_template_kwargs: { enable_thinking: !!dusun } };
@@ -428,6 +430,11 @@ async function modelCagir(mesajlar, { araclarla = true, model = SEC.model, sessi
   }
   let metin = '', basladi = false, kullanim = null, bitis = null, dusunce = 0; const cagrilar = []; const t0 = Date.now();
   const dec = new TextDecoder(); let tampon = '';
+  // kısır döngü koruması: düşünme bütçesi ve tekrar algılama
+  let ozelHata = null, sonDenetim = 0, akis = '';
+  const tekrarVar = (t) => { if (t.length < 3000) return false; const orn = t.slice(-160); return t.slice(-8000).split(orn).length - 1 >= 4; };
+  const durdur = (tur, msj) => { if (ozelHata) return; ozelHata = new Error(msj); ozelHata[tur] = true; try { kontrol.abort(); } catch {} };
+  try {
   for await (const parca of r.body) {
     tampon += dec.decode(parca, { stream: true }); let i;
     while ((i = tampon.indexOf('\n')) >= 0) {
@@ -437,7 +444,9 @@ async function modelCagir(mesajlar, { araclarla = true, model = SEC.model, sessi
       if (j.error) { b.dur(); throw new Error(j.error.message || JSON.stringify(j.error)); }
       if (j.usage) kullanim = j.usage;
       const d = j.choices?.[0]?.delta ?? {}; if (j.choices?.[0]?.finish_reason) bitis = j.choices[0].finish_reason;
-      if (d.reasoning_content) { dusunce += d.reasoning_content.length; b.yaz(`Düşünüyor · ${fmt(Math.round(dusunce / 3.5))} token`); }
+      if (d.reasoning_content) { dusunce += d.reasoning_content.length; akis += d.reasoning_content; b.yaz(`Düşünüyor · ${fmt(Math.round(dusunce / 3.5))} token`); if (dusunce / 3.5 > DUSUNME_BUTCESI) durdur('dusunmeAsimi', 'Düşünme bütçesi aşıldı'); }
+      if (d.content) akis += d.content;
+      if (akis.length - sonDenetim > 2000) { sonDenetim = akis.length; if (akis.length > 200000) akis = akis.slice(-20000); if (tekrarVar(akis)) durdur('tekrar', 'Model aynı metni tekrarlıyor'); }
       if (d.content) {
         metin += d.content;
         if (!sessiz && !/<tool_call>/.test(metin)) { if (!basladi) { b.dur(); basladi = true; if (!SEC.print) process.stdout.write(mor('⏺ ')); } if (SEC.format === 'text') process.stdout.write(d.content); else if (SEC.format === 'stream-json') console.log(JSON.stringify({ type: 'text', text: d.content })); }
@@ -449,6 +458,7 @@ async function modelCagir(mesajlar, { araclarla = true, model = SEC.model, sessi
       }
     }
   }
+  } catch (e) { b.dur(); if (ozelHata) { if (basladi) process.stdout.write('\n'); kontrol = null; throw ozelHata; } throw e; }
   if (!basladi) b.dur(); else if (SEC.format === 'text' && !metin.endsWith('\n')) process.stdout.write('\n');
   kontrol = null;
   if (!cagrilar.length && /<tool_call>/.test(metin)) {
@@ -558,13 +568,21 @@ async function gorev(istek) {
     // kısa sohbet hızlı; kod/araç işinde model önce düşünür
     const dusun = tur > 0 || istek.length > 60 || /yaz|kur|oluştur|düzelt|ekle|hata|bug|test|kod|proje|refactor|implement|fix|build|create|write/i.test(istek);
     try { yanit = await modelCagir(mesajlar, { model, dusun }); }
-    catch (e) {
+    catch (e0) {
+      let e = e0;
+      if (e.dusunmeAsimi || e.tekrar) {
+        console.log(sari(`  ◆ ${e.dusunmeAsimi ? 'Model çok uzun düşündü' : 'Model kendini tekrarladı'}; kesildi, düşünmeden yeniden deneniyor.`));
+        try { yanit = await modelCagir(mesajlar, { model, dusun: false }); e = null; } catch (e2) { e = e2; }
+        if (e && (e.dusunmeAsimi || e.tekrar)) { mesajlar.push({ role: 'user', content: '[Sistem] Döngüye girdin. Kısa ve net ilerle: bir sonraki somut adımı at ya da işi özetleyip bitir.' }); continue; }
+      }
+      if (e) {
       if (e.bozukArac && bozuk < 3) {
         bozuk++; console.log(sari('  ◆ Model geçersiz bir araç çağrısı üretti (çok uzun içerik), parça parça yazması isteniyor.'));
         mesajlar.push({ role: 'user', content: '[Sistem] Son araç çağrın geçersiz JSON oldu (içerik çok uzundu ya da kesildi). Büyük dosyaları tek seferde yazma: önce Write ile kısa bir iskelet yaz, sonra Edit ile bölüm bölüm (her biri en fazla ~150 satır) ekle.' });
         continue;
       }
       if (!e.baglamAsimi) throw e; await sikistir(true); yanit = await modelCagir(mesajlar, { model, dusun });
+      }
     }
     const { metin, cagrilar, kesildi } = yanit;
     if (kesildi && bozuk < 3) {
