@@ -8,7 +8,7 @@ import os from 'node:os';
 import readline from 'node:readline';
 import crypto from 'node:crypto';
 
-const SURUM = '0.2.0';
+const SURUM = '0.2.1';
 const BAGLAM = 32768;
 const KOK_DIZIN = path.join(os.homedir(), '.fluxverys');
 const AYAR_DOSYA = path.join(KOK_DIZIN, 'ayar.json');
@@ -203,6 +203,7 @@ function klasorListe(y) {
 }
 const DEGISEN = new Set();
 let todolar = [];
+let aktifKomut = null;
 
 const ARACLAR = {
   Read: {
@@ -275,12 +276,21 @@ const ARACLAR = {
     calis({ command, timeout = 120000 }) {
       return new Promise((ok) => {
         const [k, ar] = process.platform === 'win32' ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command]] : ['bash', ['-lc', command]];
-        const p = spawn(k, ar, { cwd: CWD, env: process.env }); let c = '';
+        const p = spawn(k, ar, { cwd: CWD, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] }); let c = '', bitti = false;
+        const b = SEC.print ? { dur() {} } : bekleyici('Komut çalışıyor');
         const ekle = (d) => { c += d; if (c.length > 300000) c = c.slice(-300000); };
         p.stdout.on('data', ekle); p.stderr.on('data', ekle);
-        const z = setTimeout(() => { p.kill('SIGKILL'); c += `\n(zaman aşımı ${timeout} ms)`; }, timeout || 120000);
-        p.on('close', (kod) => { clearTimeout(z); ok(kisalt(`çıkış kodu ${kod}\n${c}`, 30000)); });
-        p.on('error', (e) => { clearTimeout(z); ok('Çalıştırılamadı: ' + e.message); });
+        const bitir = (kod, ek = '') => {
+          if (bitti) return; bitti = true; clearTimeout(z); b.dur(); aktifKomut = null;
+          // arka plana atılan süreçler (&) çıkış kanalını açık tutar; ana kabuk bitince beklemeyi bırak
+          try { p.stdout.destroy(); p.stderr.destroy(); } catch {}
+          ok(kisalt(`çıkış kodu ${kod}${ek}\n${c}`, 30000));
+        };
+        const z = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} bitir('?', ` (zaman aşımı ${timeout} ms — uzun süren/sunucu komutlarını arka planda başlat: komut > log.txt 2>&1 &)`); }, timeout || 120000);
+        aktifKomut = { durdur: () => { try { p.kill('SIGKILL'); } catch {} bitir('?', ' (kullanıcı durdurdu)'); } };
+        p.on('exit', (kod) => setTimeout(() => bitir(kod), 300));
+        p.on('close', (kod) => bitir(kod));
+        p.on('error', (e) => { bitti = true; clearTimeout(z); b.dur(); aktifKomut = null; ok('Çalıştırılamadı: ' + e.message); });
       });
     },
   },
@@ -459,7 +469,7 @@ async function gorev(istek) {
     for (const c of cagrilar) {
       const ad = c.function.name; const arac = ARACLAR[ad]; let a = {};
       try { a = JSON.parse(c.function.arguments || '{}'); } catch {}
-      const kisa = ad === 'Bash' ? a.command : ad === 'TodoWrite' ? '' : (a.file_path ?? a.pattern ?? '') + (a.path ? ' ' + a.path : '');
+      const kisa = ad === 'Bash' ? (String(a.command ?? '').split('\n').length > 1 ? String(a.command).split('\n')[0] + ` … (+${String(a.command).split('\n').length - 1} satır)` : a.command) : ad === 'TodoWrite' ? '' : (a.file_path ?? a.pattern ?? '') + (a.path ? ' ' + a.path : '');
       if (!SEC.print || SEC.verbose) process.stdout.write(`${yesil('⏺')} ${kalin(ad)}${kisa ? soluk('(' + String(kisa).slice(0, 120) + ')') : ''}\n`);
       if (SEC.format === 'stream-json') console.log(JSON.stringify({ type: 'tool_use', name: ad, input: a }));
       let sonuc;
@@ -481,7 +491,7 @@ async function gorev(istek) {
 oturumYeni();
 async function oturumSec() {
   const l = oturumlar(); if (!l.length) { console.log(soluk('Bu klasörde kayıtlı konuşma yok.')); return false; }
-  l.slice(0, 20).forEach((o, i) => console.log(`  ${kalin(String(i + 1).padStart(2))}  ${zaman(o.guncellendi)}  ${o.baslik}  ${soluk(o.mesajlar.length + ' mesaj')}`));
+  l.slice(0, 20).forEach((o, i) => console.log(`  ${kalin(String(i + 1).padStart(2))}  ${soluk(o.id.slice(0, 8))}  ${zaman(o.guncellendi)}  ${o.baslik}  ${soluk(o.mesajlar.length + ' mesaj')}`));
   const c = +(await (rl ? satirOku('Numara: ') : soruSor('Numara: '))); const o = l[c - 1]; if (!o) return false;
   yukle(o); return true;
 }
@@ -508,20 +518,39 @@ if (SEC.print) {
 readline.emitKeypressEvents(process.stdin);
 rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true, historySize: 300, completer: (l) => { const k = Object.keys(KOMUTLAR).map((x) => '/' + x); const h = l.startsWith('/') ? k.filter((x) => x.startsWith(l)) : []; return [h, l]; } });
 let bekleyenCozum = null;
-rl.on('line', (l) => { if (bekleyenCozum) { const f = bekleyenCozum; bekleyenCozum = null; f(l); } });
-function istemMetni() { return SEC.mode === 'default' ? kalin('> ') : `${sari('⏵⏵ ' + (MOD_AD[SEC.mode]))} ${soluk('(shift+tab)')}\n${kalin('> ')}`; }
+const kuyruk = []; let mesgul = false;
+rl.on('line', (l) => {
+  if (bekleyenCozum) { const f = bekleyenCozum; bekleyenCozum = null; f(l); return; }
+  if (mesgul && l.trim()) { kuyruk.push(l); process.stdout.write(soluk(`  ↳ sıraya alındı: ${l.slice(0, 80)}\n`)); }
+});
+function istemMetni() { return kalin(mavi('> ')); }
+function altBilgi() {
+  const sol = SEC.mode === 'default' ? soluk('? /help · shift+tab izin modu · esc durdur · ! kabuk') : (SEC.mode === 'bypassPermissions' ? kirmizi('⏵⏵ izinler atlanıyor') : sari('⏵⏵ ' + MOD_AD[SEC.mode])) + soluk(' (shift+tab)');
+  const yuzde = OTURUM?.sonGirdi ? soluk(`  · bağlam %${Math.min(100, Math.round((100 * OTURUM.sonGirdi) / BAGLAM))}`) : '';
+  return sol + yuzde;
+}
+const cizgi = () => soluk('─'.repeat(Math.max(20, (process.stdout.columns || 80) - 1)));
 function satirOku(soru) { return new Promise((ok) => { bekleyenCozum = ok; rl.setPrompt(soru); rl.prompt(); }); }
+// Claude tarzı yazma alanı: üstte çizgi, altta çizgi + bilgi satırı; imleç ortada
+async function girdiAl() {
+  if (!tty) return satirOku('> ');
+  process.stdout.write(`${cizgi()}\n\n${cizgi()}\n${altBilgi()}\x1b[2A\r`);
+  const l = await satirOku(istemMetni());
+  process.stdout.write('\x1b[J');
+  return l;
+}
 process.stdin.on('keypress', (_s, k) => {
   if (!k) return;
-  if (k.name === 'escape' && kontrol) { kontrol.abort(); }
+  if (k.name === 'escape') { if (aktifKomut) aktifKomut.durdur(); if (kontrol) kontrol.abort(); }
   if (k.name === 'tab' && k.shift && bekleyenCozum && !kontrol) {
     if (SEC.mode === 'bypassPermissions') return;
     SEC.mode = MOD_SIRA[(MOD_SIRA.indexOf(SEC.mode) + 1) % MOD_SIRA.length];
-    process.stdout.write('\r\x1b[2K' + (SEC.mode !== 'default' ? '' : '')); console.log(soluk('İzin modu: ') + (MOD_AD[SEC.mode]));
-    rl.setPrompt(istemMetni()); rl.prompt(true);
+    // alt bilgi satırını yerinde güncelle
+    process.stdout.write(`\x1b7\x1b[2B\r\x1b[2K${altBilgi()}\x1b8`);
   }
 });
-rl.on('SIGINT', () => { if (kontrol) { kontrol.abort(); return; } if (rl.line) { rl.write(null, { ctrl: true, name: 'u' }); return; } console.log(soluk('\nÇıkmak için tekrar Ctrl+C ya da /exit')); rl.once('SIGINT', () => { oturumKaydet(); process.exit(0); }); });
+rl.on('SIGINT', () => { if (aktifKomut) { aktifKomut.durdur(); return; } if (kontrol) { kontrol.abort(); return; } if (rl.line) { rl.write(null, { ctrl: true, name: 'u' }); return; } process.stdout.write('\x1b[J'); console.log(soluk('\nÇıkmak için tekrar Ctrl+C ya da /exit')); rl.once('SIGINT', cik); });
+function cik() { oturumKaydet(); process.stdout.write('\x1b[J'); if (OTURUM?.mesajlar?.length > 1) console.log(soluk(`\nDevam etmek için: fluxverys --resume ${OTURUM.id.slice(0, 8)}   (ya da bu klasörde: fluxverys -c)`)); process.exit(0); }
 
 const KOMUTLAR = {
   help: ['Komutları göster', () => console.log(Object.entries(KOMUTLAR).map(([k, [d]]) => `  ${mavi('/' + k.padEnd(14))} ${d}`).join('\n') + soluk('\n\n  ! komut  → kabukta çalıştır · # not → FLUXVERYS.md\'ye ekle · shift+tab → izin modu · esc → durdur'))],
@@ -548,13 +577,14 @@ const KOMUTLAR = {
   login: ['Sunucuya giriş', () => login()],
   logout: ['Çıkış', () => logout()],
   todos: ['Yapılacaklar listesi', () => console.log(todolar.length ? todolar.map((t) => `  ${t.status === 'completed' ? '☒' : '☐'} ${t.content}`).join('\n') : 'Liste boş.')],
-  exit: ['Çık', () => { oturumKaydet(); process.exit(0); }],
-  quit: ['Çık', () => { oturumKaydet(); process.exit(0); }],
+  exit: ['Çık', () => cik()],
+  quit: ['Çık', () => cik()],
 };
 async function calistir(istek) {
+  mesgul = true;
   try { await gorev(istek); }
   catch (e) { if (e.name === 'AbortError') { console.log(sari('\n⎿ Durduruldu.')); mesajlar.push({ role: 'assistant', content: '(kullanıcı durdurdu)' }); } else console.log(kirmizi('Hata: ' + e.message)); }
-  oturumKaydet();
+  mesgul = false; oturumKaydet();
 }
 
 // karşılama
@@ -569,7 +599,7 @@ if (SEC.prompt.length) { const ilk = SEC.prompt.join(' '); console.log(kalin('> 
 
 for (;;) {
   if (incelemeNotu) { console.log(sari('◆ Arka plan denetçisi bir şey buldu:\n') + soluk(incelemeNotu.split('\n').map((x) => '  ' + x).join('\n')) + soluk('\n  (bir sonraki mesajınızda ajana iletilecek)')); }
-  let g = await satirOku(istemMetni());
+  let g = kuyruk.length ? kuyruk.shift() : await girdiAl();
   while (g.endsWith('\\')) g = g.slice(0, -1) + '\n' + (await satirOku(soluk('  ')));
   g = g.trim(); if (!g) continue;
   if (g.startsWith('!')) { const s = await ARACLAR.Bash.calis({ command: g.slice(1).trim() }); console.log(s.replace(/^çıkış kodu \d+\n/, '')); mesajlar.push({ role: 'user', content: `(Kullanıcı kabukta çalıştırdı: ${g.slice(1).trim()})\n${kisalt(s, 4000)}` }); continue; }
