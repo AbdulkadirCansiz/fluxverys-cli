@@ -8,8 +8,8 @@ import os from 'node:os';
 import readline from 'node:readline';
 import crypto from 'node:crypto';
 
-const SURUM = '0.3.0';
-const BAGLAM = 32768;
+const SURUM = '0.3.1';
+let BAGLAM = 32768;
 const KOK_DIZIN = path.join(os.homedir(), '.fluxverys');
 const AYAR_DOSYA = path.join(KOK_DIZIN, 'ayar.json');
 const KULLANIM_DOSYA = path.join(KOK_DIZIN, 'kullanim.json');
@@ -109,7 +109,8 @@ async function saglik(a = AYAR) {
   const t = Date.now(); const r = await fetch(a.adres + '/health', { headers: basliklar(a), signal: AbortSignal.timeout(15000) });
   if (r.status === 401) throw new Error('Anahtar geçersiz (fluxverys login)');
   if (!r.ok) throw new Error('HTTP ' + r.status);
-  return { ...(await r.json()), ms: Date.now() - t };
+  const j = await r.json(); if (j.baglam) BAGLAM = j.baglam;
+  return { ...j, ms: Date.now() - t };
 }
 function kullanimOku() { try { return JSON.parse(readFileSync(KULLANIM_DOSYA, 'utf8')); } catch { return { gunler: {} }; } }
 function kullanimEkle(g, c) {
@@ -386,11 +387,12 @@ async function modelCagir(mesajlar, { araclarla = true, model = SEC.model, sessi
       if (r.ok) break;
       const t = await r.text();
       if (r.status === 401) { b.dur(); throw new Error('Anahtar geçersiz. /login'); }
+      if (r.status === 400 && /exceed|context/i.test(t)) { b.dur(); const e = new Error('Bağlam doldu'); e.baglamAsimi = true; throw e; }
       if (r.status >= 500 && deneme < 6) { deneme++; b.yaz(`Sunucu hazırlanıyor, tekrar deneniyor (${deneme}/6)`); await new Promise((ok) => setTimeout(ok, 3000 * deneme)); continue; }
       b.dur(); throw new Error(`Sunucu hatası ${r.status}: ${t.slice(0, 200)}`);
     } catch (e) {
       if (e.name === 'AbortError') { b.dur(); throw e; }
-      if (deneme < 6 && !/Anahtar|Sunucu hatası/.test(e.message)) { deneme++; b.yaz(`Bağlantı kurulamadı, tekrar deneniyor (${deneme}/6)`); await new Promise((ok) => setTimeout(ok, 3000 * deneme)); continue; }
+      if (deneme < 6 && !e.baglamAsimi && !/Anahtar|Sunucu hatası/.test(e.message)) { deneme++; b.yaz(`Bağlantı kurulamadı, tekrar deneniyor (${deneme}/6)`); await new Promise((ok) => setTimeout(ok, 3000 * deneme)); continue; }
       b.dur(); throw e;
     }
   }
@@ -474,15 +476,38 @@ function araMesajlariEkle() {
   mesajlar.push({ role: 'user', content: '[Kullanıcı çalışma sırasında ekledi]\n' + ek.join('\n') });
   console.log('\r\x1b[2K' + soluk('  ↳ mesajınız çalışan işe eklendi'));
 }
+// Bağlam dolunca: önce eski araç çıktılarını kısalt, yetmezse eski konuşmayı özetle (Claude'daki otomatik compact gibi)
+const tahminToken = () => Math.round(JSON.stringify(mesajlar).length / 3);
+async function sikistir(zorla = false) {
+  const sinir = BAGLAM * 0.6;
+  if (!zorla && Math.max(OTURUM.sonGirdi || 0, tahminToken()) < BAGLAM * 0.75) return;
+  const son = mesajlar.length - 8;
+  mesajlar.forEach((m, i) => { if (i < son && m.role === 'tool' && m.content.length > 300) m.content = m.content.slice(0, 200) + '\n…(kısaltıldı)'; if (i < son && m.role === 'assistant' && m.content && m.content.length > 1500) m.content = m.content.slice(0, 1200) + '…'; });
+  if (!zorla && tahminToken() < sinir) { OTURUM.sonGirdi = 0; return; }
+  // eski kısmı özetle; son 6 mesajı (araç çağrısı zincirini bozmadan) koru
+  let kes = Math.max(1, mesajlar.length - 6);
+  while (kes < mesajlar.length && mesajlar[kes].role === 'tool') kes++;
+  const eski = mesajlar.slice(1, kes); if (!eski.length) return;
+  console.log('\r\x1b[2K' + soluk('  ✻ Konuşma uzadı, eski kısmı özetleniyor…'));
+  const duz = eski.map((m) => `${m.role === 'tool' ? 'ARAÇ SONUCU' : m.role.toUpperCase()}: ${String(m.content || '').slice(0, 1500)}${m.tool_calls ? ' [araçlar: ' + m.tool_calls.map((c) => c.function.name + ' ' + c.function.arguments.slice(0, 200)).join(', ') + ']' : ''}`).join('\n').slice(-60000);
+  let ozet = '';
+  try { ({ metin: ozet } = await modelCagir([{ role: 'system', content: 'Konuşma özetleyicisin.' }, { role: 'user', content: 'Aşağıdaki yazılım çalışma oturumunu, devam edebilmek için gereken her şeyle özetle: kullanıcının istekleri, yapılan işler, değişen dosyalar (yollarıyla), önemli kararlar, kalan işler, bilinen hatalar.\n\n' + duz }], { araclarla: false, sessiz: true, maxTokens: 2500 })); } catch {}
+  if (!ozet) ozet = duz.slice(-6000);
+  mesajlar = [mesajlar[0], { role: 'user', content: '[Önceki konuşmanın özeti]\n' + ozet }, { role: 'assistant', content: 'Anladım, özet üzerinden devam ediyorum.' }, ...mesajlar.slice(kes)];
+  OTURUM.mesajlar = mesajlar; OTURUM.sonGirdi = 0; oturumKaydet();
+  console.log(soluk('  ✻ Özetlendi, devam ediliyor.'));
+}
 async function gorev(istek) {
   if (incelemeNotu) { istek += `\n\n[Arka plan denetçisinin önceki değişikliklerle ilgili notu: ${incelemeNotu}]`; incelemeNotu = null; }
   mesajlar.push({ role: 'user', content: istek }); OTURUM.mesajlar = mesajlar;
   const sinir = SEC.print ? SEC.maxTurns : 80;
   for (let tur = 0; tur < sinir; tur++) {
     if (tur > 0) araMesajlariEkle();
-    bagamSigdir(); mesajlar[0] = sistemMesaji();
-    if (OTURUM.sonGirdi > BAGLAM * 0.85) { console.log(soluk('  (bağlam doluyor, eski araç çıktıları kısaltılıyor)')); for (const m of mesajlar) if (m.role === 'tool' && m.content.length > 300) m.content = m.content.slice(0, 200) + '\n…(kısaltıldı)'; OTURUM.sonGirdi = 0; }
-    const { metin, cagrilar } = await modelCagir(mesajlar);
+    bagamSigdir(); mesajlar[0] = sistemMesaji(); await sikistir();
+    let yanit;
+    try { yanit = await modelCagir(mesajlar); }
+    catch (e) { if (!e.baglamAsimi) throw e; await sikistir(true); yanit = await modelCagir(mesajlar); }
+    const { metin, cagrilar } = yanit;
     mesajlar.push(cagrilar.length ? { role: 'assistant', content: metin, tool_calls: cagrilar } : { role: 'assistant', content: metin });
     oturumKaydet();
     if (!cagrilar.length) { arkaPlanIncele(); return metin; }
@@ -530,6 +555,7 @@ if (!mesajlar.length) mesajlar = [sistemMesaji()];
 
 /* ================= tek seferlik (--print) ================= */
 if (SEC.print) {
+  try { await saglik(); } catch {}
   let istem = SEC.prompt.join(' ');
   // istem verilmediyse borudan oku (echo "..." | fluxverys -p)
   if (!istem && !process.stdin.isTTY) { let g = ''; for await (const p of process.stdin) g += p; istem = g.trim(); }

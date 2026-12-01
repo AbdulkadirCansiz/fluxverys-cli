@@ -1,6 +1,6 @@
 {
   "name": "fluxverys-cli",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Kendi sunucunuzdaki yerel yapay zekâ modelleriyle terminalde kod yazan ajan",
   "type": "module",
   "bin": { "fluxverys": "bin/fluxverys.mjs" },
