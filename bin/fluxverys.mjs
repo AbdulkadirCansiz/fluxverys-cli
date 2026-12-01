@@ -8,7 +8,7 @@ import os from 'node:os';
 import readline from 'node:readline';
 import crypto from 'node:crypto';
 
-const SURUM = '0.5.1';
+const SURUM = '0.5.2';
 let BAGLAM = 32768, CIKTI_SINIRI = 32768;
 const DUSUNME_BUTCESI = 6000;   // token; aşılırsa düşünmeden yeniden dener
 const TUR_CIKTI = 24576;         // tek adımda en fazla çıktı (düşünme dahil)
@@ -404,6 +404,9 @@ function bekleyici(metin) {
   return { dur() { clearInterval(t); process.stdout.write('\r\x1b[2K'); }, yaz(x) { m = x; } };
 }
 let kontrol = null;
+let iptalIstendi = false;
+const iptalHatasi = () => { const e = new Error('Durduruldu'); e.name = 'AbortError'; return e; };
+const iptalDenetle = () => { if (iptalIstendi) throw iptalHatasi(); };
 async function modelCagir(mesajlar, { araclarla = true, model = SEC.model, sessiz = false, maxTokens = Math.min(CIKTI_SINIRI, TUR_CIKTI), dusun = false } = {}) {
   // bağlama sığacak kadar çıktı iste (girdi + çıktı ≤ bağlam)
   const tahminiGirdi = Math.round((JSON.stringify(mesajlar).length + (araclarla ? 6000 : 0)) / 3);
@@ -412,6 +415,7 @@ async function modelCagir(mesajlar, { araclarla = true, model = SEC.model, sessi
   const b = sessiz ? { dur() {}, yaz() {} } : bekleyici('Düşünüyor');
   let r, deneme = 0;
   for (;;) {
+    iptalDenetle();
     kontrol = new AbortController();
     try {
       r = await fetch(AYAR.adres + '/v1/chat/completions', { method: 'POST', headers: basliklar(), body: JSON.stringify(govde), signal: kontrol.signal });
@@ -560,6 +564,7 @@ async function gorev(istek) {
   const sinir = SEC.print ? SEC.maxTurns : 200;
   const gorulen = new Map(); let uzman = 0, duzeltme = 0, hataSayisi = 0, bozuk = 0;
   for (let tur = 0; tur < sinir; tur++) {
+    iptalDenetle();
     if (tur > 0) araMesajlariEkle();
     bagamSigdir(); mesajlar[0] = sistemMesaji(); await sikistir();
     let yanit;
@@ -595,7 +600,7 @@ async function gorev(istek) {
     if (!cagrilar.length) {
       // uydurma denetimi: son cevap araç çıktılarıyla uyuşuyor mu?
       if (duzeltme < 2 && SEC.model === 'fluxverys') {
-        const b = bekleyici('Doğrulanıyor'); const sorun = await dogrula(bas); b.dur();
+        iptalDenetle(); const b = bekleyici('Doğrulanıyor'); const sorun = await dogrula(bas); b.dur(); iptalDenetle();
         if (sorun) {
           duzeltme++; dersEkle(sorun.split('\n')[0]);
           console.log(sari('  ◆ Doğrulayıcı tutarsızlık buldu, düzeltiliyor:\n') + soluk(sorun.split('\n').map((x) => '    ' + x).join('\n')));
@@ -610,6 +615,7 @@ async function gorev(istek) {
     for (const c of cagrilar) { const k = c.function.name + c.function.arguments; gorulen.set(k, (gorulen.get(k) || 0) + 1); }
     const enCok = Math.max(...cagrilar.map((c) => gorulen.get(c.function.name + c.function.arguments)));
     for (const c of cagrilar) {
+      if (iptalIstendi) { mesajlar.push({ role: 'tool', tool_call_id: c.id, name: c.function.name, content: 'Kullanıcı durdurdu, çalıştırılmadı.' }); continue; }
       const ad = c.function.name; const arac = ARACLAR[ad]; let a = {};
       try { a = JSON.parse(c.function.arguments || '{}'); } catch {}
       const kisa = ad === 'Bash' ? (String(a.command ?? '').split('\n').length > 1 ? String(a.command).split('\n')[0] + ` … (+${String(a.command).split('\n').length - 1} satır)` : a.command) : ad === 'TodoWrite' ? '' : (a.file_path ?? a.pattern ?? '') + (a.path ? ' ' + a.path : '');
@@ -744,9 +750,16 @@ function modDegis() {
   if (SEC.mode === 'bypassPermissions') return;
   SEC.mode = MOD_SIRA[(MOD_SIRA.indexOf(SEC.mode) + 1) % MOD_SIRA.length]; ciz();
 }
+function durdurHepsi() {
+  if (!mesgul && !kontrol && !aktifKomut) return;
+  if (!iptalIstendi) console.log('\r\x1b[2K' + sari('  ⎿ Durduruluyor…'));
+  iptalIstendi = true;
+  if (aktifKomut) aktifKomut.durdur();
+  if (kontrol) try { kontrol.abort(); } catch {}
+  ciz();
+}
 function ctrlC() {
-  if (aktifKomut) { aktifKomut.durdur(); return; }
-  if (kontrol) { kontrol.abort(); return; }
+  if (mesgul || kontrol || aktifKomut) return durdurHepsi();
   if (E.tampon) { E.tampon = ''; E.imlec = 0; ciz(); return; }
   if (Date.now() - E.sonCtrlC < 2000) cik();
   E.sonCtrlC = Date.now(); console.log(soluk('Çıkmak için tekrar Ctrl+C (ya da /exit)'));
@@ -755,7 +768,7 @@ function tusBasildi(str, k = {}) {
   const T = E;
   if (k.ctrl && k.name === 'c') return ctrlC();
   if (k.ctrl && k.name === 'd') { if (!T.tampon) cik(); return; }
-  if (k.name === 'escape') { if (aktifKomut) aktifKomut.durdur(); if (kontrol) kontrol.abort(); return; }
+  if (k.name === 'escape' || (k.meta && !k.name)) return durdurHepsi();
   if (k.name === 'tab' && k.shift) return modDegis();
   if ((k.name === 'return' || k.name === 'enter') && k.meta) { T.tampon = T.tampon.slice(0, T.imlec) + '\n' + T.tampon.slice(T.imlec); T.imlec++; return ciz(); }
   if (k.name === 'return' || k.name === 'enter') {
@@ -819,10 +832,13 @@ const KOMUTLAR = {
   quit: ['Çık', () => cik()],
 };
 async function calistir(istek) {
-  mesgul = true;
+  mesgul = true; iptalIstendi = false;
   try { await gorev(istek); }
-  catch (e) { if (e.name === 'AbortError') { console.log(sari('\n⎿ Durduruldu.')); mesajlar.push({ role: 'assistant', content: '(kullanıcı durdurdu)' }); } else console.log(kirmizi('Hata: ' + e.message)); }
-  mesgul = false; oturumKaydet();
+  catch (e) { if (e.name === 'AbortError') {
+    // yarım kalan araç çağrılarına cevap ekle ki konuşma bozulmasın
+    const son = [...mesajlar].reverse().find((m) => m.role === 'assistant' && m.tool_calls);
+    if (son) for (const c of son.tool_calls) if (!mesajlar.some((m) => m.role === 'tool' && m.tool_call_id === c.id)) mesajlar.push({ role: 'tool', tool_call_id: c.id, name: c.function.name, content: 'Kullanıcı durdurdu.' }); console.log(sari('\n⎿ Durduruldu.')); mesajlar.push({ role: 'assistant', content: '(kullanıcı durdurdu)' }); } else console.log(kirmizi('Hata: ' + e.message)); }
+  mesgul = false; iptalIstendi = false; kuyruk.splice(0, kuyruk.length, ...kuyruk.filter((x) => x.trim())); oturumKaydet(); ciz();
 }
 
 // karşılama
