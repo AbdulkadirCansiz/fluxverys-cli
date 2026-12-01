@@ -8,7 +8,7 @@ import os from 'node:os';
 import readline from 'node:readline';
 import crypto from 'node:crypto';
 
-const SURUM = '0.5.2';
+const SURUM = '0.5.3';
 let BAGLAM = 32768, CIKTI_SINIRI = 32768;
 const DUSUNME_BUTCESI = 6000;   // token; aşılırsa düşünmeden yeniden dener
 const TUR_CIKTI = 24576;         // tek adımda en fazla çıktı (düşünme dahil)
@@ -459,6 +459,7 @@ async function modelCagir(mesajlar, { araclarla = true, model = SEC.model, sessi
       for (const tc of d.tool_calls ?? []) {
         const c = (cagrilar[tc.index ?? 0] ??= { id: '', type: 'function', function: { name: '', arguments: '' } });
         if (tc.id) c.id = tc.id; if (tc.function?.name) c.function.name += tc.function.name; if (tc.function?.arguments) c.function.arguments += tc.function.arguments;
+        if (tc.function?.arguments) akis += tc.function.arguments;
       }
     }
   }
