@@ -8,7 +8,7 @@ import os from 'node:os';
 import readline from 'node:readline';
 import crypto from 'node:crypto';
 
-const SURUM = '0.3.1';
+const SURUM = '0.3.2';
 let BAGLAM = 32768;
 const KOK_DIZIN = path.join(os.homedir(), '.fluxverys');
 const AYAR_DOSYA = path.join(KOK_DIZIN, 'ayar.json');
@@ -376,7 +376,7 @@ let kontrol = null;
 async function modelCagir(mesajlar, { araclarla = true, model = SEC.model, sessiz = false, maxTokens = 8192 } = {}) {
   // bağlama sığacak kadar çıktı iste (girdi + çıktı ≤ bağlam)
   const tahminiGirdi = Math.round((JSON.stringify(mesajlar).length + (araclarla ? 6000 : 0)) / 3);
-  const govde = { model, messages: mesajlar, stream: true, stream_options: { include_usage: true }, max_tokens: Math.max(512, Math.min(maxTokens, BAGLAM - tahminiGirdi - 256)), temperature: 0.3 };
+  const govde = { model, messages: mesajlar, stream: true, stream_options: { include_usage: true }, max_tokens: Math.max(512, Math.min(maxTokens, BAGLAM - tahminiGirdi - 256)), temperature: 0.3, repeat_penalty: 1.08, presence_penalty: 0.2 };
   if (araclarla) { govde.tools = aracTanim(); govde.tool_choice = 'auto'; }
   const b = sessiz ? { dur() {}, yaz() {} } : bekleyici('Düşünüyor');
   let r, deneme = 0;
@@ -497,6 +497,7 @@ async function sikistir(zorla = false) {
   OTURUM.mesajlar = mesajlar; OTURUM.sonGirdi = 0; oturumKaydet();
   console.log(soluk('  ✻ Özetlendi, devam ediliyor.'));
 }
+let tekrarlar = [];
 async function gorev(istek) {
   if (incelemeNotu) { istek += `\n\n[Arka plan denetçisinin önceki değişikliklerle ilgili notu: ${incelemeNotu}]`; incelemeNotu = null; }
   mesajlar.push({ role: 'user', content: istek }); OTURUM.mesajlar = mesajlar;
@@ -508,6 +509,12 @@ async function gorev(istek) {
     try { yanit = await modelCagir(mesajlar); }
     catch (e) { if (!e.baglamAsimi) throw e; await sikistir(true); yanit = await modelCagir(mesajlar); }
     const { metin, cagrilar } = yanit;
+    // döngü koruması: aynı cevap + aynı araç çağrısı tekrar ediyorsa önce uyar, sürerse durdur
+    const imza = metin.slice(0, 300) + '|' + cagrilar.map((c) => c.function.name + c.function.arguments).join(';');
+    tekrarlar.push(imza); if (tekrarlar.length > 8) tekrarlar.shift();
+    const ayni = tekrarlar.filter((x) => x === imza).length;
+    if (ayni >= 4) { console.log(sari('⚠ Ajan aynı adımı tekrar ediyor; döngü durduruldu. Ne yapılacağını yeniden yazın.')); mesajlar.push({ role: 'assistant', content: metin || '(döngü durduruldu)' }); tekrarlar = []; return metin; }
+    if (ayni === 3) { mesajlar.push({ role: 'user', content: '[Sistem: Aynı adımı 3 kez tekrarladın ve sonuç değişmedi. Bu yaklaşım çalışmıyor. Aynı şeyi tekrar deneme; ya gerçekten farklı bir yol izle ya da dur ve kullanıcıya neyin neden olmadığını kısaca açıkla.]' }); continue; }
     mesajlar.push(cagrilar.length ? { role: 'assistant', content: metin, tool_calls: cagrilar } : { role: 'assistant', content: metin });
     oturumKaydet();
     if (!cagrilar.length) { arkaPlanIncele(); return metin; }
